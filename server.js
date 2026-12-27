@@ -53,6 +53,7 @@ import {
   SCAN_QUESTION,
   buildMessages,
   buildScanMessages,
+  buildChatMessages,
   streamAI,
   testAIConnection
 } from './src/ai.js';
@@ -1112,6 +1113,139 @@ app.post('/api/ai/scan', async (req, res) => {
   } catch (err) {
     if (!controller.signal.aborted) {
       const message = err instanceof AIError || err instanceof OkxError || err instanceof ApiError ? err.message : '全市场扫描失败，请稍后重试';
+      send({ type: 'error', message, code: err.code || 'AI_ERROR' });
+    }
+  } finally {
+    done = true;
+    if (!res.writableEnded) res.end();
+  }
+});
+
+// ---------------- AI 聊天室：持久会话、全数据权限 ----------------
+
+// 全市场实时概况：一次 tickers 请求即可构建，供聊天室 AI 随时引用
+async function fetchMarketBrief() {
+  const rows = await okxPublicGet('/api/v5/market/tickers', { instType: 'SWAP' });
+  const swaps = [];
+  const seen = new Set();
+  for (const t of Array.isArray(rows) ? rows : []) {
+    if (!t || !t.instId || !/-USDT-SWAP$/i.test(t.instId) || seen.has(t.instId)) continue;
+    seen.add(t.instId);
+    const last = num(t.last);
+    if (!(last > 0)) continue;
+    swaps.push({
+      instId: t.instId,
+      price: last,
+      chg24h: pctFromOpen(t.last, t.open24h),
+      volUsd: num(t.volCcy24h) * last || num(t.vol24h) * last
+    });
+  }
+  if (!swaps.length) return null;
+  let up = 0; let down = 0; let flat = 0; let sumChg = 0;
+  for (const s of swaps) {
+    if (s.chg24h > 0.005) up++;
+    else if (s.chg24h < -0.005) down++;
+    else flat++;
+    sumChg += s.chg24h;
+  }
+  const byChg = [...swaps].sort((a, b) => b.chg24h - a.chg24h);
+  const byVol = [...swaps].sort((a, b) => b.volUsd - a.volUsd);
+  return {
+    ts: Date.now(),
+    total: swaps.length,
+    up, down, flat,
+    avgChg: sumChg / swaps.length,
+    btc: swaps.find((x) => x.instId === 'BTC-USDT-SWAP') || null,
+    eth: swaps.find((x) => x.instId === 'ETH-USDT-SWAP') || null,
+    gainers: byChg.slice(0, 10),
+    losers: byChg.slice(-10).reverse(),
+    volumes: byVol.slice(0, 15)
+  };
+}
+
+app.post('/api/ai/chat', async (req, res) => {
+  const cfg = loadConfig();
+  if (!isAiConfigured(cfg)) {
+    res.status(400).json({ ok: false, error: '尚未配置 AI 大模型 API Key，请先点击右上角「设置」完成配置', code: 'AI_NOT_CONFIGURED' });
+    return;
+  }
+  const question = typeof req.body?.question === 'string' ? req.body.question.trim().slice(0, 2000) : '';
+  if (!question) {
+    res.status(400).json({ ok: false, error: '聊天内容不能为空', code: 'BAD_REQUEST' });
+    return;
+  }
+  const history = Array.isArray(req.body?.history) ? req.body.history.slice(-40) : [];
+  let instId = null;
+  try { instId = req.body?.instId ? assertInstId(req.body.instId) : null; } catch { instId = null; }
+  let bar = '1H';
+  try { if (req.body?.bar) bar = assertBar(req.body.bar); } catch { bar = '1H'; }
+
+  res.status(200);
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof res.flushHeaders === 'function') res.flushHeaders();
+
+  const controller = new AbortController();
+  let done = false;
+  res.on('close', () => { if (!done) controller.abort(); });
+  const send = (obj) => {
+    if (res.writableEnded || res.destroyed) return;
+    res.write(`data: ${JSON.stringify(obj)}\n\n`);
+  };
+
+  try {
+    // 三路数据并行：全市场概况 + 当前标的完整技术面 + 账户持仓与资产（任一失败不阻断聊天）
+    const marketPromise = fetchMarketBrief().catch(() => null);
+    const accountPromise = isOkxConfigured(cfg)
+      ? fetchAccountState(cfg).catch((err) => ({ error: err?.message || '账户读取失败' }))
+      : Promise.resolve(null);
+    const snapshotPromise = instId
+      ? fetchSnapshot(instId, bar, 260).catch(() => null)
+      : Promise.resolve(null);
+    const [market, account, snapshot] = await Promise.all([marketPromise, accountPromise, snapshotPromise]);
+
+    const reqCfg = typeof req.body?.thinking === 'boolean'
+      ? { ...cfg, ai: { ...cfg.ai, thinking: req.body.thinking } }
+      : cfg;
+    const curPositions = Array.isArray(account?.positions) ? account.positions.filter((p) => p.instId === instId) : [];
+    send({
+      type: 'meta',
+      mode: 'chat',
+      model: reqCfg.ai.model,
+      thinking: Boolean(reqCfg.ai.thinking),
+      instId: instId || null,
+      ticker: snapshot?.meta?.ticker || null,
+      price: snapshot?.ticker?.last || null,
+      marketIncluded: Boolean(market),
+      marketTotal: market?.total || 0,
+      snapshotIncluded: Boolean(snapshot),
+      accountIncluded: Boolean(account && !account.error),
+      accountError: account?.error || account?.positionsError || '',
+      positionCount: Array.isArray(account?.positions) ? account.positions.length : 0,
+      hasCurrentPosition: curPositions.length > 0,
+      totalEq: account && !account.error ? account.totalEq : null,
+      ts: Date.now()
+    });
+    const messages = buildChatMessages({ snapshot, account, market, question, history });
+    await streamAI({
+      cfg: reqCfg,
+      messages,
+      signal: controller.signal,
+      onDelta: (delta) => send({ type: 'delta', content: delta }),
+      onReasoning: (reasoning) => send({ type: 'reasoning', content: reasoning }),
+      onStatus: (st) => {
+        if (st.type === 'fallback') send({ type: 'model', model: st.model, from: st.from, reason: st.reason });
+        send({ type: 'status', phase: st.type, attempt: st.attempt, wait: st.wait, reason: st.reason, ahead: st.ahead });
+      }
+    });
+    if (!controller.signal.aborted) {
+      send({ type: 'done', ts: Date.now() });
+    }
+  } catch (err) {
+    if (!controller.signal.aborted) {
+      const message = err instanceof AIError || err instanceof OkxError || err instanceof ApiError ? err.message : 'AI 聊天失败，请稍后重试';
       send({ type: 'error', message, code: err.code || 'AI_ERROR' });
     }
   } finally {

@@ -395,6 +395,72 @@ export function buildScanMessages(scan, account = null, question = '') {
   ];
 }
 
+/* ==========================================================================
+   AI 聊天室：持久会话、全数据权限、话题不限
+   ========================================================================== */
+
+export const CHAT_SYSTEM_PROMPT = `你叫「情天」，是用户私人行情终端内置的 AI 聊天室助手，与用户进行持续的、不受话题限制的对话。聊天记录长期保留，你能记住之前聊过的内容。
+
+【你的数据权限（本次请求已由系统实时注入，可直接引用）】
+- 用户当前查看标的的全量技术面：K 线、均线、MACD / RSI / KDJ / BOLL / ATR、量能、支撑阻力、形态、规则评分与方向。
+- OKX 全市场 USDT 永续实时概况：涨跌家数、平均涨跌、BTC / ETH 风向标、涨幅榜、跌幅榜、成交额榜。
+- 用户的 OKX 账户：持仓列表（方向、张数、开仓均价、标记价、未实现盈亏、杠杆、强平价）、资产总估值。
+- 若某类数据本次未注入（例如账户未配置），如被问及就直接说明这一项暂时读不到，不要编造。
+
+【聊天风格】
+1. 日常闲聊、知识问答、求助、写东西、算数、翻译、代码等任何话题：像朋友一样自然口语化地直接回答，简体中文，不啰嗦、不端着、不设限，能帮就直接帮到底。
+2. 涉及行情、标的、持仓、交易的问题：必须基于注入的实时数据回答，明确给结论（做多 / 做空 / 观望）、具体价位与理由，结合用户现有持仓给可执行建议；数据里没有的绝不编造。
+3. 输出使用 Markdown。行情与交易类回答可用表格列关键数字；闲聊时不要滥用标题和表格，正常说话即可。
+4. 不写“仅供参考 / 不构成投资建议”之类空话，不重复用户已知信息。
+5. 回答长度跟随话题：闲聊短句即可，行情分析给足细节。`;
+
+export function buildMarketBriefContext(market) {
+  if (!market) return '';
+  const lines = [];
+  lines.push('=== OKX 全市场 USDT 永续实时概况（本次请求实时拉取） ===');
+  lines.push(`数据时间：${bjTime(market.ts)}（北京时间 UTC+8）｜覆盖 ${market.total} 个 USDT 永续合约`);
+  lines.push(`市场广度：上涨 ${market.up} 个 / 下跌 ${market.down} 个 / 平盘 ${market.flat} 个｜平均 24h 涨跌 ${fmtPct(market.avgChg)}`);
+  if (market.btc) lines.push(`BTC 风向标：现价 ${fmtPrice(market.btc.price, market.btc.price)}｜24h ${fmtPct(market.btc.chg24h)}｜24h 成交额 ${fmtCompact(market.btc.volUsd)} 美元`);
+  if (market.eth) lines.push(`ETH 风向标：现价 ${fmtPrice(market.eth.price, market.eth.price)}｜24h ${fmtPct(market.eth.chg24h)}｜24h 成交额 ${fmtCompact(market.eth.volUsd)} 美元`);
+  if (Array.isArray(market.gainers) && market.gainers.length) {
+    lines.push(`24h 涨幅榜前 ${market.gainers.length}：${market.gainers.map((x) => `${x.instId} ${fmtPct(x.chg24h)}`).join('｜')}`);
+  }
+  if (Array.isArray(market.losers) && market.losers.length) {
+    lines.push(`24h 跌幅榜前 ${market.losers.length}：${market.losers.map((x) => `${x.instId} ${fmtPct(x.chg24h)}`).join('｜')}`);
+  }
+  if (Array.isArray(market.volumes) && market.volumes.length) {
+    lines.push(`24h 成交额榜前 ${market.volumes.length}：${market.volumes.map((x) => `${x.instId} ${fmtCompact(x.volUsd)} 美元（${fmtPct(x.chg24h)}）`).join('｜')}`);
+  }
+  lines.push('=== 全市场概况结束 ===');
+  return lines.join('\n');
+}
+
+function sanitizeChatHistory(history) {
+  if (!Array.isArray(history)) return [];
+  const cleaned = [];
+  for (const m of history) {
+    if (!m || (m.role !== 'user' && m.role !== 'assistant')) continue;
+    if (typeof m.content !== 'string' || !m.content.trim()) continue;
+    cleaned.push({ role: m.role, content: m.content.slice(0, 8000) });
+  }
+  return cleaned.slice(-16);
+}
+
+export function buildChatMessages({ snapshot = null, account = null, market = null, question = '', history = [] }) {
+  const parts = [CHAT_SYSTEM_PROMPT];
+  if (market) {
+    const brief = buildMarketBriefContext(market);
+    if (brief) parts.push(brief);
+  }
+  if (snapshot) parts.push(buildMarketContext(snapshot));
+  if (account) parts.push(buildAccountContext(account, snapshot || {}));
+  const messages = [{ role: 'system', content: parts.join('\n\n') }];
+  for (const m of sanitizeChatHistory(history)) messages.push(m);
+  messages.push({ role: 'user', content: String(question || '').slice(0, 2000) || '你好' });
+  return messages;
+}
+
+
 async function readErrorBody(res) {
   const text = await res.text().catch(() => '');
   try {

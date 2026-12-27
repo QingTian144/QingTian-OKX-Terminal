@@ -351,6 +351,10 @@
               </button>
             </div>
             <div class="ai-foot">
+              <button class="think-toggle chat-toggle" id="btnChatRoom" type="button" title="打开情天 AI 聊天室：独立弹窗持续对话，聊天记录长期保留；AI 拥有实时行情、全市场永续与你的账户持仓数据权限，什么都能聊">
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.5 0-2.9-.4-4.1-1L3 20l1-5.4a8.5 8.5 0 1 1 17-3.1z"/></svg>
+                <span>AI 聊天室</span>
+              </button>
               <button class="think-toggle scan-toggle" id="btnScanSwaps" type="button" title="全市场永续扫描：量化初筛全市场 USDT 永续（约 10 秒），再由 AI 精挑估计胜率最高的前三个做多/做空机会（约 30–60 秒，扫描固定使用快速模式）">
                 <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
                 <span>全市场扫描</span>
@@ -545,6 +549,42 @@
           <button class="btn btn--primary" id="btnSaveSettings" type="button">保存设置</button>
         </div>
       </footer>
+    </div>
+  </div>
+
+  <!-- AI 聊天室弹窗 -->
+  <div class="modal-backdrop modal-backdrop--chat" id="chatModal" hidden>
+    <div class="modal modal--chat" role="dialog" aria-modal="true" aria-labelledby="chatTitle">
+      <header class="modal__head chat-head">
+        <div class="chat-head__id">
+          <img class="chat-avatar" src="/assets/qingtian.jpg" alt="情天">
+          <div>
+            <h2 id="chatTitle">情天 AI 聊天室</h2>
+            <p class="modal__sub" id="chatSub">全权限在线 · 实时行情 / 全市场永续 / 你的持仓与资产 · 记录长期保留</p>
+          </div>
+        </div>
+        <div class="chat-head__acts">
+          <button class="icon-ghost" id="btnChatClear" type="button" title="清空聊天记录（双击确认）" aria-label="清空聊天记录">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/><path d="M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13"/><path d="M10 11v6M14 11v6"/></svg>
+          </button>
+          <button class="icon-ghost icon-ghost--lg" id="btnCloseChat" type="button" aria-label="关闭聊天室">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+      </header>
+      <div class="chat-msgs" id="chatMsgs"></div>
+      <div class="chat-compose">
+        <button class="mic-btn" id="btnChatMic" type="button" title="语音输入：点一下开始说话，识别结果自动填入输入框" aria-label="语音输入" aria-pressed="false">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>
+        </button>
+        <textarea id="chatInput" rows="1" placeholder="和情天聊点什么都可以…（Enter 发送，Shift+Enter 换行）" maxlength="2000"></textarea>
+        <button class="send-btn" id="btnChatSend" type="button" title="发送" aria-label="发送">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></svg>
+        </button>
+        <button class="send-btn chat-stop" id="btnChatStop" type="button" title="停止生成" aria-label="停止生成" hidden>
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" stroke="none"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
+        </button>
+      </div>
     </div>
   </div>
 

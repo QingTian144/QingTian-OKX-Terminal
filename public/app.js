@@ -32,6 +32,7 @@ const SCAN_QUESTION = '全市场永续扫描：扫描全部 USDT 永续合约，
 const LS_UI = 'qingtian_ui_v2';
 const LS_ALERTS = 'qingtian_alerts_v1';
 const LS_CUSTOM = 'qingtian_watch_v1';
+const LS_CHAT = 'qingtian_chat_v1';
 const INST_RE = /^[A-Z0-9]{2,16}-[A-Z0-9]{2,10}(?:-SWAP)?$/;
 
 const AI_PRESETS = [
@@ -345,6 +346,16 @@ const state = {
   search: { items: [], index: -1, reqId: 0, open: false, debounce: null, q: '' },
   account: { loading: false, loaded: false, data: null, error: null, at: 0 },
   modalOpen: false,
+  chat: {
+    open: false,
+    msgs: [],
+    streaming: false,
+    controller: null,
+    model: '',
+    renderTimer: 0,
+    clearArm: 0,
+    voice: { listening: false, recog: null }
+  },
   voice: {
     listening: false,
     ending: false,
@@ -2692,7 +2703,7 @@ function aiEmptyHtml(mode) {
     : '点击下方按钮，AI 将读取最新行情、指标与盘口，快速生成结构化研判；需要更严谨的推理可在底部切到「深度思考」。';
   const cta = deep ? '启动深度分析' : '启动快速分析';
   const note = deep ? '先推理再出正文 · 约 1–2 分钟 · 流式输出 · 支持连续追问' : '约 2 秒开始出字 · 约 13 秒完成 · 支持连续追问';
-  return `<div class="ai-empty">${makeReactor(false)}<h3 class="ai-empty__title">AI 策略引擎待命</h3><p class="ai-empty__desc">当前模型 <b style="color:#eef0f3">${escapeHtml(state.settings.ai.model)}</b> 已就绪。${desc}</p><div class="ai-empty__actions"><button type="button" class="btn--ai" data-ai-action="start">${cta}</button><button type="button" class="ai-empty__scan" data-ai-action="scan">全市场扫描 · 找出估计胜率最高的前三名</button><span class="ai-empty__note">${note}</span></div></div>`;
+  return `<div class="ai-empty">${makeReactor(false)}<h3 class="ai-empty__title">AI 策略引擎待命</h3><p class="ai-empty__desc">当前模型 <b style="color:#eef0f3">${escapeHtml(state.settings.ai.model)}</b> 已就绪。${desc}</p><div class="ai-empty__actions"><button type="button" class="btn--ai" data-ai-action="start">${cta}</button><button type="button" class="ai-empty__scan" data-ai-action="scan">全市场扫描 · 找出估计胜率最高的前三名</button><button type="button" class="ai-empty__scan ai-empty__chat" data-ai-action="chat">打开 AI 聊天室 · 记录长期保留 · 什么都能聊</button><span class="ai-empty__note">${note}</span></div></div>`;
 }
 
 function showAiIdle() {
@@ -3665,6 +3676,369 @@ function autoGrowInput() {
   input.style.height = `${Math.min(96, Math.max(29, input.scrollHeight))}px`;
 }
 
+/* ==========================================================================
+   AI 聊天室：独立弹窗、记录长期保留（localStorage）、AI 全数据权限
+   ========================================================================== */
+
+const CHAT_WELCOME = [
+  '我在的，随便聊 👋',
+  '',
+  '在这个聊天室里我拥有全部数据权限，随时可以：',
+  '- 读**当前标的**的完整技术面（K 线、均线、MACD / RSI / KDJ / BOLL、支撑阻力、评分方向）',
+  '- 读**全市场 558 个 USDT 永续**实时概况（涨跌榜、成交额榜、BTC / ETH 风向标）',
+  '- 读**你的 OKX 账户**（持仓、开仓均价、浮盈亏、资产总估值）',
+  '',
+  '行情、交易、闲聊、写东西、算数、代码，什么都可以直接问。记录会一直存着，下次打开还在。'
+].join('\n');
+
+const CHAT_MSG_CAP = 300;
+
+function loadChatHistory() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(LS_CHAT) || '[]');
+    if (Array.isArray(arr)) {
+      state.chat.msgs = arr
+        .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+        .slice(-CHAT_MSG_CAP)
+        .map((m) => ({ role: m.role, content: m.content.slice(0, 20000), ts: Number(m.ts) || 0, error: Boolean(m.error) }));
+    }
+  } catch {
+    state.chat.msgs = [];
+  }
+}
+
+function saveChatHistory() {
+  try {
+    localStorage.setItem(LS_CHAT, JSON.stringify(state.chat.msgs.slice(-CHAT_MSG_CAP)));
+  } catch {
+    // 存储满时丢弃最早的 50 条再试一次
+    try {
+      state.chat.msgs = state.chat.msgs.slice(-50);
+      localStorage.setItem(LS_CHAT, JSON.stringify(state.chat.msgs));
+    } catch { /* ignore */ }
+  }
+}
+
+function chatTime(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function chatScrollBottom() {
+  const el = $('#chatMsgs');
+  if (el) el.scrollTop = el.scrollHeight;
+}
+
+function chatSubText() {
+  const bits = [`模型 ${state.chat.model || state.settings.ai.model || '—'}`];
+  bits.push('实时行情 / 全市场永续 / 你的持仓与资产');
+  bits.push(`已存 ${state.chat.msgs.length} 条记录`);
+  return bits.join(' · ');
+}
+
+function buildChatBubble(m) {
+  const wrap = document.createElement('div');
+  wrap.className = `chat-msg chat-msg--${m.role}${m.error ? ' chat-msg--err' : ''}`;
+  if (m.role === 'user') {
+    wrap.innerHTML = `<div class="chat-bubble">${escapeHtml(m.content).replace(/\n/g, '<br>')}</div><div class="chat-meta">${escapeHtml(chatTime(m.ts))}</div>`;
+    return wrap;
+  }
+  const avatar = '<img class="chat-msg__avatar" src="/assets/qingtian.jpg" alt="情天">';
+  let inner;
+  if (m.streaming) {
+    inner = m.content
+      ? `${renderMarkdown(m.content + ' ▍')}<div class="chat-meta">正在生成…</div>`
+      : `<div class="chat-typing"><i></i><i></i><i></i></div><div class="chat-meta">正在读取行情与账户数据…</div>`;
+  } else {
+    inner = `${renderMarkdown(m.content)}<div class="chat-meta">${m.error ? '发送失败' : escapeHtml(chatTime(m.ts))}</div>`;
+  }
+  wrap.innerHTML = `${avatar}<div class="chat-bubble chat-bubble--ai"><div class="ai-content chat-md">${inner}</div></div>`;
+  return wrap;
+}
+
+function renderChat() {
+  const el = $('#chatMsgs');
+  if (!el) return;
+  el.innerHTML = '';
+  const msgs = state.chat.msgs;
+  if (!msgs.length) {
+    el.innerHTML = '<div class="chat-hint">还没有聊天记录，从下面随便说点什么开始吧。</div>';
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const m of msgs) frag.appendChild(buildChatBubble(m));
+  el.appendChild(frag);
+  chatScrollBottom();
+}
+
+function updateChatStreamingBubble() {
+  const el = $('#chatMsgs');
+  if (!el) return;
+  const last = state.chat.msgs[state.chat.msgs.length - 1];
+  if (!last || last.role !== 'assistant' || !last.streaming) return;
+  const lastNode = el.lastElementChild;
+  const fresh = buildChatBubble(last);
+  if (lastNode) el.replaceChild(fresh, lastNode);
+  else el.appendChild(fresh);
+  chatScrollBottom();
+}
+
+function openChatRoom() {
+  const modal = $('#chatModal');
+  if (!modal) return;
+  state.chat.open = true;
+  loadChatHistory();
+  if (!state.chat.msgs.length) {
+    state.chat.msgs.push({ role: 'assistant', content: CHAT_WELCOME, ts: Date.now() });
+    saveChatHistory();
+  }
+  modal.hidden = false;
+  $('#chatSub').textContent = chatSubText();
+  renderChat();
+  setTimeout(() => $('#chatInput')?.focus(), 60);
+}
+
+function closeChatRoom() {
+  const modal = $('#chatModal');
+  if (!modal) return;
+  state.chat.open = false;
+  modal.hidden = true;
+}
+
+function autoGrowChat() {
+  const input = $('#chatInput');
+  if (!input) return;
+  input.style.height = 'auto';
+  input.style.height = `${Math.min(110, Math.max(29, input.scrollHeight))}px`;
+}
+
+function chatSetUi() {
+  const streaming = state.chat.streaming;
+  $('#btnChatSend').hidden = streaming;
+  $('#btnChatStop').hidden = !streaming;
+  $('#chatModal')?.classList.toggle('is-streaming', streaming);
+}
+
+function stopChatGeneration() {
+  if (!state.chat.streaming) return;
+  try { state.chat.controller?.abort(); } catch { /* ignore */ }
+}
+
+function clearChatHistory() {
+  const btn = $('#btnChatClear');
+  if (Date.now() - state.chat.clearArm > 2600) {
+    state.chat.clearArm = Date.now();
+    btn?.classList.add('is-arm');
+    toast('再点一次「清空」按钮，确认清空全部聊天记录', 'warn', 2600);
+    setTimeout(() => btn?.classList.remove('is-arm'), 2700);
+    return;
+  }
+  state.chat.clearArm = 0;
+  btn?.classList.remove('is-arm');
+  if (state.chat.streaming) stopChatGeneration();
+  state.chat.msgs = [];
+  saveChatHistory();
+  renderChat();
+  $('#chatSub').textContent = chatSubText();
+  toast('聊天记录已清空', 'info', 2200);
+}
+
+async function sendChat() {
+  const input = $('#chatInput');
+  const text = String(input?.value || '').trim();
+  if (!text) return;
+  if (!isAiReady()) {
+    openSettings();
+    return;
+  }
+  if (state.chat.streaming) {
+    toast('上一条还在生成，可以点停止按钮打断它', 'info', 2400);
+    return;
+  }
+  const question = text.slice(0, 2000);
+  if (input) input.value = '';
+  autoGrowChat();
+  state.voice.speaking && stopSpeaking();
+
+  const history = state.chat.msgs
+    .filter((m) => !m.error && m.content && !m.streaming)
+    .slice(-16)
+    .map((m) => ({ role: m.role, content: m.content }));
+
+  const userMsg = { role: 'user', content: question, ts: Date.now() };
+  const asst = { role: 'assistant', content: '', ts: 0, streaming: true };
+  state.chat.msgs.push(userMsg, asst);
+  saveChatHistory();
+  const el = $('#chatMsgs');
+  if (el) {
+    el.querySelector('.chat-hint')?.remove();
+    el.appendChild(buildChatBubble(userMsg));
+    el.appendChild(buildChatBubble(asst));
+    chatScrollBottom();
+  }
+  $('#chatSub').textContent = chatSubText();
+
+  const controller = new AbortController();
+  state.chat.streaming = true;
+  state.chat.controller = controller;
+  chatSetUi();
+
+  let lastRender = 0;
+  try {
+    const res = await fetch('/api/ai/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        question,
+        history,
+        instId: state.instId,
+        bar: state.bar,
+        thinking: Boolean(state.settings.ai.thinking)
+      }),
+      signal: controller.signal
+    });
+    if (!res.ok) {
+      let msg = `AI 服务请求失败（HTTP ${res.status}）`;
+      try {
+        const j = await res.json();
+        if (j?.error) msg = j.error;
+      } catch { /* ignore */ }
+      throw new Error(msg);
+    }
+    if (!res.body) throw new Error('当前浏览器不支持流式响应读取');
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    while (true) {
+      let chunk;
+      try { chunk = await reader.read(); } catch (err) {
+        if (err?.name === 'AbortError') throw err;
+        throw new Error('读取 AI 输出时连接中断，请检查网络后重试');
+      }
+      if (chunk.done) break;
+      buffer += decoder.decode(chunk.value, { stream: true });
+      let sep;
+      while ((sep = buffer.indexOf('\n\n')) >= 0) {
+        const block = buffer.slice(0, sep);
+        buffer = buffer.slice(sep + 2);
+        const payload = block.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trimStart()).join('\n');
+        if (!payload) continue;
+        let evt;
+        try { evt = JSON.parse(payload); } catch { continue; }
+        if (evt.type === 'meta') {
+          if (evt.model) state.chat.model = evt.model;
+          const perm = [];
+          if (evt.marketIncluded) perm.push(`全市场 ${evt.marketTotal} 个永续`);
+          if (evt.snapshotIncluded) perm.push(`${evt.ticker || ''} 技术面`);
+          perm.push(evt.accountIncluded ? (Number(evt.positionCount) > 0 ? `账户 ${evt.positionCount} 个持仓` : '账户（空仓）') : '账户未连接');
+          asst.permNote = perm.join(' + ');
+          $('#chatSub').textContent = chatSubText();
+          const meta = el?.lastElementChild?.querySelector('.chat-meta');
+          if (meta && asst.streaming) meta.textContent = `已读取：${asst.permNote} · 正在生成…`;
+        } else if (evt.type === 'delta') {
+          asst.content += evt.content || '';
+          const now = performance.now();
+          if (now - lastRender > 100) {
+            lastRender = now;
+            updateChatStreamingBubble();
+          }
+        } else if (evt.type === 'model') {
+          state.chat.model = evt.model;
+          toast(`AI 模型已切换为 ${evt.model}${evt.reason ? `（${evt.reason}）` : ''}`, 'info', 3200);
+          $('#chatSub').textContent = chatSubText();
+        } else if (evt.type === 'error') {
+          throw new Error(evt.message || 'AI 聊天失败');
+        }
+      }
+    }
+    asst.streaming = false;
+    asst.ts = Date.now();
+    if (!asst.content) {
+      asst.content = '（AI 没有返回内容，可重发一次）';
+      asst.error = true;
+    }
+  } catch (err) {
+    asst.streaming = false;
+    if (err?.name === 'AbortError') {
+      if (!asst.content) asst.content = '（已停止，本次没有输出）';
+      else asst.content += '\n\n（已停止生成）';
+    } else {
+      asst.error = true;
+      asst.content = asst.content ? `${asst.content}\n\n⚠️ ${err?.message || 'AI 聊天失败'}` : `⚠️ ${err?.message || 'AI 聊天失败'}`;
+    }
+  } finally {
+    state.chat.streaming = false;
+    state.chat.controller = null;
+    asst.streaming = false;
+    saveChatHistory();
+    updateChatStreamingBubble();
+    // 流结束后做一次完整渲染（去光标）
+    const lastNode = $('#chatMsgs')?.lastElementChild;
+    if (lastNode) lastNode.replaceWith(buildChatBubble(asst));
+    chatScrollBottom();
+    chatSetUi();
+    $('#chatSub').textContent = chatSubText();
+    if (state.chat.open) $('#chatInput')?.focus();
+  }
+}
+
+function toggleChatVoice() {
+  const v = state.chat.voice;
+  const btn = $('#btnChatMic');
+  if (v.listening) {
+    try { v.recog?.stop(); } catch { /* ignore */ }
+    return;
+  }
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    toast('当前浏览器不支持语音识别，建议用 Chrome / Edge', 'warn', 3200);
+    return;
+  }
+  if (!isAiReady()) {
+    openSettings();
+    return;
+  }
+  const rec = new SR();
+  rec.lang = 'zh-CN';
+  rec.continuous = true;
+  rec.interimResults = false;
+  rec.onresult = (e) => {
+    let add = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      if (e.results[i].isFinal) add += e.results[i][0].transcript;
+    }
+    add = add.trim();
+    if (!add) return;
+    const input = $('#chatInput');
+    if (!input) return;
+    input.value = `${input.value ? `${input.value} ` : ''}${add}`.slice(0, 2000);
+    autoGrowChat();
+  };
+  rec.onend = () => {
+    v.listening = false;
+    v.recog = null;
+    btn?.setAttribute('aria-pressed', 'false');
+    btn?.classList.remove('is-listening');
+  };
+  rec.onerror = (e) => {
+    v.listening = false;
+    v.recog = null;
+    btn?.setAttribute('aria-pressed', 'false');
+    btn?.classList.remove('is-listening');
+    if (e?.error !== 'aborted') toast('语音识别出错，请重试', 'warn', 2600);
+  };
+  v.recog = rec;
+  v.listening = true;
+  btn?.setAttribute('aria-pressed', 'true');
+  btn?.classList.add('is-listening');
+  toast('正在聆听，说话内容会填进输入框；点一下麦克风结束', 'info', 2600);
+  try { rec.start(); } catch { /* ignore */ }
+}
+
+
 async function copyAiContent() {
   const text = state.ai.content || '';
   if (!text) return;
@@ -4529,6 +4903,7 @@ function bindEvents() {
     if (action === 'configure') openSettings();
     else if (action === 'start') startAnalysis(DEFAULT_QUESTION);
     else if (action === 'scan') startAnalysis(SCAN_QUESTION, { mode: 'scan' });
+    else if (action === 'chat') openChatRoom();
     else if (action === 'retry') {
       if (state.ai.mode === 'scan') startAnalysis(SCAN_QUESTION, { mode: 'scan' });
       else startAnalysis(state.ai.question || DEFAULT_QUESTION);
@@ -4568,6 +4943,25 @@ function bindEvents() {
   $('#btnAiSend').addEventListener('click', onSendAi);
   $('#btnAiMic')?.addEventListener('click', toggleVoice);
   $('#btnQuoteAlert')?.addEventListener('click', openAlertModal);
+
+  // AI 聊天室
+  $('#btnChatRoom')?.addEventListener('click', openChatRoom);
+  $('#btnCloseChat')?.addEventListener('click', closeChatRoom);
+  $('#chatModal')?.addEventListener('click', (e) => {
+    if (e.target === $('#chatModal')) closeChatRoom();
+  });
+  $('#btnChatClear')?.addEventListener('click', clearChatHistory);
+  $('#btnChatSend')?.addEventListener('click', sendChat);
+  $('#btnChatStop')?.addEventListener('click', stopChatGeneration);
+  $('#btnChatMic')?.addEventListener('click', toggleChatVoice);
+  const chatInput = $('#chatInput');
+  chatInput?.addEventListener('input', autoGrowChat);
+  chatInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      sendChat();
+    }
+  });
 
   // 自动分析
   $('#autoAnalyze').addEventListener('change', (e) => {
@@ -4759,6 +5153,9 @@ function bindEvents() {
       if (state.voice.listening) {
         e.preventDefault();
         stopVoice(false);
+      } else if (state.chat.open) {
+        e.preventDefault();
+        closeChatRoom();
       } else if (state.alertOpen) {
         e.preventDefault();
         closeAlertModal();
