@@ -1,0 +1,15 @@
+{
+  "okx": {
+    "apiKey": "在此填入你的 OKX API Key（不填也能看行情，但无法读取持仓与资产）",
+    "secretKey": "在此填入你的 OKX Secret Key",
+    "passphrase": "在此填入创建 API Key 时设置的 Passphrase",
+    "demo": false
+  },
+  "ai": {
+    "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
+    "apiKey": "在此填入你的智谱 AI API Key",
+    "model": "glm-4.7-flash",
+    "temperature": 0.4,
+    "thinking": true
+  }
+}

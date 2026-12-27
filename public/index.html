@@ -1,0 +1,556 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="情天 QingTian：OKX 永续合约实时行情、技术指标与 AI 策略分析终端">
+  <title>情天 QingTian · 永续合约行情终端</title>
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body class="wall-on">
+  <!-- 动态壁纸层（毛玻璃面板后方，可随时开关） -->
+  <div class="bg-wall" id="bgWall" aria-hidden="true">
+    <video class="bg-wall__video" id="bgVideo" autoplay muted loop playsinline preload="auto" poster="/assets/bg-wallpaper.jpg" tabindex="-1" disablepictureinpicture>
+      <source media="(max-width: 820px)" src="/assets/bg-wallpaper-720.mp4" type="video/mp4">
+      <source src="/assets/bg-wallpaper.mp4" type="video/mp4">
+    </video>
+  </div>
+  <div class="app" id="app">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="情天 QingTian 首页">
+        <img class="brand__logo" src="/assets/qingtian.jpg" alt="情天">
+        <span class="brand__text">
+          <span class="brand__name">情天</span>
+          <span class="brand__sub">QINGTIAN</span>
+        </span>
+      </a>
+
+      <nav class="topnav" aria-label="主导航">
+        <button type="button" data-nav="market" class="is-active">永续行情</button>
+        <button type="button" data-nav="tech">技术指标</button>
+        <button type="button" data-nav="ai">AI 策略</button>
+        <button type="button" data-nav="account">账户</button>
+      </nav>
+
+      <div class="search" id="searchBox">
+        <span class="search__icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+        </span>
+        <input id="searchInput" type="text" placeholder="搜索永续合约 / 股票 / 币种，如 BTC、ETH、AAPL" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="搜索交易对">
+        <kbd>/</kbd>
+        <div class="search-results" id="searchResults" hidden></div>
+      </div>
+
+      <!-- 壁纸可见度小工具：拖动实时调整界面透明度 -->
+      <div class="wall-dock" id="wallDock" role="group" aria-label="壁纸可见度调节">
+        <span class="wall-dock__ico" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 3.2v2.2M12 18.6v2.2M3.2 12h2.2M18.6 12h2.2M5.8 5.8l1.6 1.6M16.6 16.6l1.6 1.6M18.2 5.8l-1.6 1.6M7.4 16.6l-1.6 1.6"/></svg>
+        </span>
+        <span class="wall-dock__label">界面透明度</span>
+        <input class="wall-dock__range" id="wallOpacity" type="range" min="0" max="100" step="1" value="55" aria-label="界面透明度：数值越大界面越透明，壁纸越清晰">
+        <output class="wall-dock__val" id="wallOpacityVal" for="wallOpacity">55%</output>
+      </div>
+
+      <div class="topbar__actions">
+        <div class="status-pill" id="wsStatus" data-state="connecting" title="OKX 实时行情连接状态">
+          <span class="status-dot"></span><span class="status-text" id="wsStatusText">连接行情</span>
+        </div>
+        <button class="ai-chip" id="aiStatusChip" type="button" title="AI 策略引擎">
+          <span class="ai-chip__spark" aria-hidden="true"></span><span class="ai-chip__text" id="aiStatusText">AI 待配置</span>
+        </button>
+        <button class="icon-btn icon-btn--wall" id="btnWall" type="button" aria-label="动态壁纸" aria-pressed="true" title="动态壁纸：开（点击关闭）">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3.2"/><circle cx="8.4" cy="10.2" r="1.4"/><path d="M4.2 17.2l4.9-4.7 3.7 3.5 2.6-2.4 4.4 4"/></svg>
+        </button>
+        <button class="icon-btn" id="btnSettings" type="button" aria-label="打开设置" title="接口与 AI 设置">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.1"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.36a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.64 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09A1.7 1.7 0 0 0 19.4 15z"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <!-- 左侧自选 -->
+      <aside class="sidebar">
+        <div class="side-head">
+          <div>
+            <h2>自选行情</h2>
+          </div>
+          <button class="icon-ghost" id="btnRefreshWatch" type="button" title="刷新自选行情" aria-label="刷新自选行情">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/><path d="M20 20v-4h-4"/></svg>
+          </button>
+        </div>
+
+        <div class="seg" id="watchTabs" role="tablist" aria-label="自选分组">
+          <button class="seg__btn is-active" data-tab="swap" role="tab" type="button">永续合约</button>
+          <button class="seg__btn" data-tab="stocks" role="tab" type="button">股票代币</button>
+          <button class="seg__btn" data-tab="crypto" role="tab" type="button">现货</button>
+          <button class="seg__btn" data-tab="custom" role="tab" type="button">自选<span class="seg__count" id="customCount">0</span></button>
+        </div>
+
+        <div class="watchlist" id="watchlist" role="list"></div>
+
+        <div class="side-foot">
+          <div class="side-foot__meta"><span>行情源</span><b>OKX 永续 · 实时</b></div>
+          <div class="side-foot__hint">点击角标星标，即可加入自选分组</div>
+        </div>
+      </aside>
+
+      <!-- 中央主区 -->
+      <main class="main" id="mainScroll">
+        <section class="hero">
+          <div class="hero__top">
+            <div class="hero__id">
+              <div class="asset-logo" id="assetLogo">B</div>
+              <div class="hero__idtext">
+                <div class="hero__title-line">
+                  <h1 id="assetName">比特币</h1>
+                  <span class="ticker-tag" id="assetTicker">BTC</span>
+                  <span class="kind-badge" id="assetKind">永续合约</span>
+                  <button class="star-btn" id="btnStar" type="button" title="加入自选" aria-label="加入自选"></button>
+                </div>
+                <div class="hero__sub">
+                  <span id="assetInst">BTC-USDT-SWAP · OKX 永续</span>
+                  <span class="dot-sep"></span>
+                  <span id="assetSector">主流币</span>
+                  <span class="dot-sep"></span>
+                  <span class="live-label"><span class="live-dot"></span>实时行情</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="hero__right">
+              <div class="hero__price-wrap">
+                <div class="hero__price" id="lastPrice">—</div>
+                <div class="hero__change">
+                  <span class="chg-pill flat" id="chgPill">—</span>
+                  <span class="chg-abs" id="chgAbs">—</span>
+                  <span class="chg-label">24h</span>
+                </div>
+              </div>
+              <div class="hero__actions">
+                <button class="hero-act" id="btnAlert" type="button" title="设置到价提醒（响铃 + 桌面通知）">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
+                  <span>到价提醒</span>
+                  <b class="hero-act__badge" hidden></b>
+                </button>
+                <button class="hero-act hero-act--ai" id="btnHeroAi" type="button" title="让 AI 分析当前合约">
+                  <span class="hero-act__spark" aria-hidden="true"></span>
+                  <span>AI 分析</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="contract-strip" id="contractStrip" hidden></div>
+
+          <div class="hero__stats">
+            <div class="stat"><span class="stat__label">24h 最高</span><b id="statHigh">—</b></div>
+            <div class="stat"><span class="stat__label">24h 最低</span><b id="statLow">—</b></div>
+            <div class="stat"><span class="stat__label">24h 开盘</span><b id="statOpen">—</b></div>
+            <div class="stat"><span class="stat__label">24h 成交量</span><b id="statVol">—</b></div>
+            <div class="stat"><span class="stat__label">24h 成交额</span><b id="statVolCcy">—</b></div>
+            <div class="stat stat--spark">
+              <span class="stat__label">24h 走势</span>
+              <canvas id="heroSpark" class="hero-spark" width="260" height="72" aria-label="24小时迷你走势"></canvas>
+            </div>
+          </div>
+        </section>
+
+        <section class="chart-card">
+          <div class="chart-toolbar">
+            <div class="tf-tabs" id="tfTabs" role="tablist" aria-label="K 线周期">
+              <button type="button" data-bar="1m">1分</button>
+              <button type="button" data-bar="5m">5分</button>
+              <button type="button" data-bar="15m">15分</button>
+              <button type="button" data-bar="1H" class="is-active">1时</button>
+              <button type="button" data-bar="4H">4时</button>
+              <button type="button" data-bar="1D">日线</button>
+              <button type="button" data-bar="1W">周线</button>
+            </div>
+            <div class="chart-tools">
+              <div class="overlay-toggles" id="overlayToggles">
+                <button type="button" class="chip-toggle is-on" data-overlay="ma"><i></i>均线</button>
+                <button type="button" class="chip-toggle" data-overlay="boll"><i></i>BOLL</button>
+                <button type="button" class="chip-toggle is-on" data-overlay="vol"><i></i>成交量</button>
+              </div>
+              <button type="button" class="icon-ghost" id="btnResetChart" title="重置图表视图" aria-label="重置图表视图">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="chart-stage">
+            <div class="chart-legend" id="chartLegend"></div>
+            <div id="mainChart" class="main-chart"></div>
+            <div class="chart-overlay chart-overlay--loader" id="chartLoader" hidden>
+              <span class="ring-spinner"></span><span id="chartLoaderText">正在接入 OKX 实时行情…</span>
+            </div>
+            <div class="chart-overlay chart-overlay--error" id="chartError" hidden>
+              <div class="chart-error__icon">!</div>
+              <b>行情加载失败</b>
+              <p id="chartErrorText">请检查网络后重试</p>
+              <button type="button" class="btn btn--ghost btn--sm" id="btnRetryChart">重新加载</button>
+            </div>
+          </div>
+
+          <div class="indicator-head">
+            <div class="ind-tabs" id="indTabs" role="tablist" aria-label="副图指标">
+              <button type="button" data-ind="macd" class="is-active">MACD</button>
+              <button type="button" data-ind="rsi">RSI</button>
+              <button type="button" data-ind="kdj">KDJ</button>
+              <button type="button" data-ind="atr">ATR</button>
+            </div>
+            <div class="ind-readout" id="indReadout"></div>
+          </div>
+          <div class="indicator-stage" id="indicatorStage">
+            <canvas id="indicatorCanvas"></canvas>
+          </div>
+        </section>
+
+        <section class="strip" id="metricsSection">
+          <div class="strip__head">
+            <div>
+              <p class="eyebrow">INDICATORS</p>
+              <h3>技术面速览</h3>
+            </div>
+            <span class="strip__hint" id="quantTime">—</span>
+          </div>
+          <div class="metric-grid">
+            <article class="metric-card" id="mCardRsi" data-tone="flat">
+              <div class="metric-top"><span class="metric-name">RSI 相对强弱</span><span class="metric-tag" id="mTagRsi">—</span></div>
+              <div class="metric-main"><span class="metric-big" id="mBigRsi">—</span><span class="metric-side" id="mSideRsi"></span></div>
+              <div class="metric-sub" id="mSubRsi">—</div>
+            </article>
+            <article class="metric-card" id="mCardMacd" data-tone="flat">
+              <div class="metric-top"><span class="metric-name">MACD 动能</span><span class="metric-tag" id="mTagMacd">—</span></div>
+              <div class="metric-main"><span class="metric-big" id="mBigMacd">—</span><span class="metric-side" id="mSideMacd"></span></div>
+              <div class="metric-sub" id="mSubMacd">—</div>
+            </article>
+            <article class="metric-card" id="mCardKdj" data-tone="flat">
+              <div class="metric-top"><span class="metric-name">KDJ 随机指标</span><span class="metric-tag" id="mTagKdj">—</span></div>
+              <div class="metric-main"><span class="metric-big" id="mBigKdj">—</span><span class="metric-side" id="mSideKdj"></span></div>
+              <div class="metric-sub" id="mSubKdj">—</div>
+            </article>
+            <article class="metric-card" id="mCardBoll" data-tone="flat">
+              <div class="metric-top"><span class="metric-name">BOLL 布林通道</span><span class="metric-tag" id="mTagBoll">—</span></div>
+              <div class="metric-main"><span class="metric-big" id="mBigBoll">—</span><span class="metric-side" id="mSideBoll"></span></div>
+              <div class="metric-sub" id="mSubBoll">—</div>
+            </article>
+            <article class="metric-card" id="mCardVol" data-tone="flat">
+              <div class="metric-top"><span class="metric-name">量能 / 波动</span><span class="metric-tag" id="mTagVol">—</span></div>
+              <div class="metric-main"><span class="metric-big" id="mBigVol">—</span><span class="metric-side" id="mSideVol"></span></div>
+              <div class="metric-sub" id="mSubVol">—</div>
+            </article>
+            <article class="metric-card metric-card--score" id="mCardSummary" data-tone="flat">
+              <div class="metric-top"><span class="metric-name">综合研判 · 规则引擎</span><span class="metric-tag" id="mTagSummary">—</span></div>
+              <div class="metric-main"><span class="metric-big" id="mBigSummary">—</span><span class="metric-side" id="mSideSummary"></span></div>
+              <div class="metric-meter"><span id="mMeterSummary"></span></div>
+              <div class="metric-sub" id="mSubSummary">—</div>
+            </article>
+          </div>
+        </section>
+
+        <section class="lower-grid">
+          <article class="card levels-card">
+            <div class="card__head">
+              <div>
+                <p class="eyebrow">KEY LEVELS</p>
+                <h3>关键价位阶梯</h3>
+              </div>
+              <span class="pill-soft">枢轴 · 波段 · 布林</span>
+            </div>
+            <div id="levelsWrap"></div>
+          </article>
+          <article class="card patterns-card">
+            <div class="card__head">
+              <div>
+                <p class="eyebrow">PATTERNS &amp; SIGNALS</p>
+                <h3>形态与信号</h3>
+              </div>
+              <span class="pill-soft" id="patternCount">0 条</span>
+            </div>
+            <div id="patternsWrap"></div>
+          </article>
+        </section>
+      </main>
+
+      <!-- 右侧面板 -->
+      <aside class="right-panel">
+        <div class="right-tabs" id="rightTabs" role="tablist" aria-label="右侧面板">
+          <button type="button" data-pane="ai" class="is-active">AI 分析</button>
+          <button type="button" data-pane="book">订单簿</button>
+          <button type="button" data-pane="quant">研判</button>
+          <button type="button" data-pane="account">持仓</button>
+          <button class="ai-expand ai-expand--tabs" id="btnAiExpandTabs" type="button" title="还原 AI 窗口（Esc）" aria-label="还原 AI 窗口" aria-pressed="true"></button>
+        </div>
+
+        <div class="right-body">
+          <!-- AI -->
+          <section class="pane pane--ai is-active" data-pane="ai">
+            <div class="ai-hero">
+              <div class="ai-orb" id="aiOrb" aria-hidden="true"><img src="/assets/qingtian.jpg" alt=""></div>
+              <div class="ai-hero__text">
+                <h3>情天 AI 策略引擎</h3>
+                <p id="aiModelLine">正在读取模型配置…</p>
+              </div>
+              <span class="ai-live" id="aiLiveBadge" data-state="idle">IDLE</span>
+              <button class="ai-expand" id="btnAiExpand" type="button" title="放大 AI 阅读窗口" aria-label="放大 AI 阅读窗口" aria-pressed="true"></button>
+            </div>
+
+            <div class="ai-quote" id="aiQuote" aria-label="当前标的实时行情">
+              <div class="ai-quote__top">
+                <span class="ai-quote__coin" id="aiQuoteCoin"></span>
+                <div class="ai-quote__name">
+                  <b id="aiQuoteName">—</b>
+                  <small id="aiQuoteInst">等待行情…</small>
+                </div>
+                <div class="ai-quote__position" id="aiQuotePosition" hidden>
+                  <div class="ai-quote__pnl" id="aiQuotePnl" hidden></div>
+                  <div class="ai-quote__pos" id="aiQuotePos" hidden></div>
+                </div>
+                <div class="ai-quote__price-wrap">
+                  <b class="ai-quote__price" id="aiQuotePrice">—</b>
+                  <span class="ai-quote__chg flat" id="aiQuoteChg">—</span>
+                </div>
+                <button class="ai-quote__bell" id="btnQuoteAlert" type="button" title="设置到价提醒" aria-label="设置到价提醒">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9.5a6 6 0 0 1 12 0c0 4.2 1.5 5.6 2 6.5H4c.5-.9 2-2.3 2-6.5z"/><path d="M10 19a2.2 2.2 0 0 0 4 0"/></svg>
+                </button>
+              </div>
+              <div class="ai-quote__bottom">
+                <span class="ai-quote__stat" id="aiQuoteMarkWrap">标记 <b id="aiQuoteMark">—</b></span>
+                <span class="ai-quote__stat" id="aiQuoteFundWrap">资金费率 <b id="aiQuoteFund">—</b></span>
+                <span class="ai-quote__stat">24h 高 <b id="aiQuoteHigh">—</b></span>
+                <span class="ai-quote__stat">低 <b id="aiQuoteLow">—</b></span>
+                <span class="ai-quote__live"><i></i><span id="aiQuoteTime">实时</span></span>
+              </div>
+            </div>
+
+            <div class="ai-verdict" id="aiVerdict"></div>
+
+            <div class="ai-mini" id="aiMini"></div>
+
+            <div class="ai-quick" id="aiQuick">
+              <button type="button" data-q="现在建议做多还是做空？给出明确的入场、止损和目标位。">做多还是做空</button>
+              <button type="button" data-q="关键支撑位和阻力位在哪里？到什么价位需要警惕？">关键价位</button>
+              <button type="button" data-q="现在适合进场吗？如果进场，止损和目标位怎么设？">能否进场</button>
+              <button type="button" data-q="当前最大的风险点是什么？什么情况说明判断错了？">风险点</button>
+            </div>
+
+            <div class="ai-output" id="aiOutput"></div>
+
+            <div class="ai-compose" id="aiCompose">
+              <button class="mic-btn" id="btnAiMic" type="button" title="语音输入：点一下开始说话，再点一下结束并发送" aria-label="语音输入" aria-pressed="false">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>
+              </button>
+              <textarea id="aiInput" rows="1" placeholder="向 AI 追问，或点左侧麦克风直接说话…" maxlength="2000"></textarea>
+              <button class="send-btn" id="btnAiSend" type="button" title="发送" aria-label="发送">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></svg>
+              </button>
+            </div>
+            <div class="ai-foot">
+              <button class="think-toggle scan-toggle" id="btnScanSwaps" type="button" title="全市场永续扫描：量化初筛全市场 USDT 永续（约 10 秒），再由 AI 精挑估计胜率最高的前三个做多/做空机会（约 30–60 秒，扫描固定使用快速模式）">
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+                <span>全市场扫描</span>
+              </button>
+              <button class="think-toggle" id="btnThinkToggle" type="button" aria-pressed="false" title="快速回答：约 2 秒开始出字、约 13 秒完成；深度思考：先推理再给正文（约 1–2 分钟），更严谨">快速回答</button>
+              <button class="think-toggle" id="btnReadTheme" type="button" aria-pressed="false" title="切换 AI 回答的阅读背景：墨灰护眼 / 暖纸护眼">护眼纸</button>
+              <label class="switch" title="开启后，切换标的或每 5 分钟自动调用一次大模型">
+                <input type="checkbox" id="autoAnalyze"><span class="switch__track"><i></i></span><span class="switch__label">5 分钟自动</span>
+              </label>
+              <button class="link-btn" id="btnNewAnalysis" type="button">重新分析</button>
+            </div>
+          </section>
+
+          <!-- 盘口 -->
+          <section class="pane pane--book" data-pane="book">
+            <div class="pane-head">
+              <div>
+                <p class="eyebrow">ORDER BOOK</p>
+                <h3>实时盘口 <span class="pane-head__badge">五档</span></h3>
+              </div>
+              <div class="pane-head__meta"><span class="live-dot"></span><span id="bookTime">等待数据</span></div>
+            </div>
+            <div class="book-cols"><span>档位</span><span>价格</span><span>数量</span><span>金额</span></div>
+            <div class="book-list" id="asksRows"></div>
+            <div class="book-mid">
+              <div class="book-mid__price"><span id="bookLast">—</span><small>最新价</small></div>
+              <div class="book-mid__spread"><span>价差</span><b id="bookSpread">—</b></div>
+            </div>
+            <div class="book-list" id="bidsRows"></div>
+            <div class="book-imbalance">
+              <div class="imbalance-head"><span>买盘力量 <b id="bidPct">—</b></span><span>卖盘力量 <b id="askPct">—</b></span></div>
+              <div class="imbalance-bar"><span class="imbalance-bid" id="bidBar"></span><span class="imbalance-ask" id="askBar"></span></div>
+            </div>
+            <div class="pane-section-title"><span>最近成交</span><span class="pane-section-note" id="tradesCount">—</span></div>
+            <div class="trades-cols"><span>时间</span><span>价格</span><span>数量</span><span>方向</span></div>
+            <div class="trades-list" id="tradesList"></div>
+          </section>
+
+          <!-- 研判 -->
+          <section class="pane pane--quant" data-pane="quant">
+            <div id="quantPaneContent"></div>
+          </section>
+
+          <!-- 账户 -->
+          <section class="pane pane--account" data-pane="account">
+            <div id="accountPane"></div>
+          </section>
+        </div>
+      </aside>
+    </div>
+
+    <div class="symbol-strip" id="symbolStrip" aria-label="快捷切换自选"></div>
+
+    <footer class="footer">
+      <span class="footer__left"><span class="footer__dot"></span>情天终端 <span class="dot-sep"></span> OKX 实时行情 <span class="dot-sep"></span> <span id="footerAiState">规则引擎在线</span></span>
+      <span class="footer__right"><button class="refresh-chip" id="btnAutoRefresh" type="button" data-state="on" title="点击切换自动刷新频率">自动刷新 · 1s</button><span class="dot-sep"></span><span id="footerLatency">WS 实时推送 · 自选轮询 1s</span><span class="dot-sep"></span><span id="footerClock">—</span></span>
+    </footer>
+  </div>
+
+  <!-- 到价提醒弹窗 -->
+  <div class="modal-backdrop modal-backdrop--alert" id="alertModal" hidden>
+    <div class="modal modal--sm" role="dialog" aria-modal="true" aria-labelledby="alertTitle">
+      <header class="modal__head">
+        <div>
+          <h2 id="alertTitle">到价提醒</h2>
+          <p class="modal__sub" id="alertSub">—</p>
+        </div>
+        <button class="icon-ghost icon-ghost--lg" id="btnCloseAlert" type="button" aria-label="关闭到价提醒">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </header>
+      <div class="modal__body">
+        <div class="alert-form">
+          <div class="alert-dir" id="alertDir" role="group" aria-label="触发方向">
+            <button type="button" data-dir="above" class="is-active">价格高于</button>
+            <button type="button" data-dir="below">价格低于</button>
+          </div>
+          <div class="alert-input-row">
+            <input id="alertPrice" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="触发价" aria-label="触发价格">
+            <button class="btn btn--primary" id="btnAddAlert" type="button">添加提醒</button>
+          </div>
+          <p class="alert-hint" id="alertHint">触发时会响铃、弹出提示，并在允许通知后发送桌面通知。</p>
+        </div>
+        <div class="alert-list" id="alertList"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 设置弹窗 -->
+  <div class="modal-backdrop" id="settingsModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <header class="modal__head">
+        <div>
+          <p class="eyebrow">SETTINGS</p>
+          <h2 id="settingsTitle">接口与 AI 引擎</h2>
+          <p class="modal__sub">公开行情无需密钥；配置后可解锁账户资产与大模型深度分析。</p>
+        </div>
+        <button class="icon-ghost icon-ghost--lg" id="btnCloseSettings" type="button" aria-label="关闭设置">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </header>
+
+      <div class="modal__body">
+        <section class="form-card">
+          <div class="form-card__head">
+            <span class="form-index">01</span>
+            <div class="form-card__title">
+              <h3>OKX 账户 API <span class="state-pill" id="okxStatePill">未配置</span></h3>
+              <p>用于读取账户资产余额，建议仅授予「只读」权限；模拟盘请打开开关。</p>
+            </div>
+          </div>
+          <div class="saved-hint" id="okxSavedHint" hidden></div>
+          <div class="form-grid">
+            <label class="field">
+              <span>API Key</span>
+              <input id="okxApiKey" type="text" autocomplete="off" spellcheck="false" placeholder="输入 OKX API Key">
+            </label>
+            <label class="field">
+              <span>Secret Key</span>
+              <input id="okxSecretKey" type="password" autocomplete="new-password" spellcheck="false" placeholder="输入 Secret Key">
+            </label>
+            <label class="field">
+              <span>Passphrase</span>
+              <input id="okxPassphrase" type="password" autocomplete="new-password" spellcheck="false" placeholder="创建 API 时设置的 Passphrase">
+            </label>
+            <label class="check-field">
+              <input type="checkbox" id="okxDemo">
+              <span class="check-box" aria-hidden="true"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+              <span>使用模拟盘（Demo Trading）</span>
+            </label>
+          </div>
+          <div class="form-actions">
+            <button class="btn btn--ghost" id="btnTestOkx" type="button">测试连接</button>
+            <button class="btn btn--text-danger" id="btnClearOkx" type="button">清除 OKX 密钥</button>
+            <span class="form-result" id="okxTestResult"></span>
+          </div>
+        </section>
+
+        <section class="form-card">
+          <div class="form-card__head">
+            <span class="form-index">02</span>
+            <div class="form-card__title">
+              <h3>AI 大模型引擎 <span class="state-pill" id="aiStatePill">未配置</span></h3>
+              <p>支持 DeepSeek、OpenAI、通义千问、Kimi、硅基流动等任意 OpenAI 兼容接口，也支持本地部署模型。GLM-4.7-Flash 高峰期限流时，会自动改用同账号的 GLM-4.5-Flash / GLM-4-Flash 继续分析。</p>
+            </div>
+          </div>
+          <div class="preset-row" id="aiPresets">
+            <button type="button" class="preset-chip is-active" data-preset="deepseek">DeepSeek</button>
+            <button type="button" class="preset-chip" data-preset="openai">OpenAI</button>
+            <button type="button" class="preset-chip" data-preset="qwen">通义千问</button>
+            <button type="button" class="preset-chip" data-preset="kimi">Kimi</button>
+            <button type="button" class="preset-chip" data-preset="zhipu">GLM-4.7-Flash</button>
+            <button type="button" class="preset-chip" data-preset="zhipu45">GLM-4.5-Flash</button>
+            <button type="button" class="preset-chip" data-preset="zhipu4">GLM-4-Flash</button>
+            <button type="button" class="preset-chip" data-preset="siliconflow">硅基流动</button>
+          </div>
+          <div class="form-grid">
+            <label class="field field--wide">
+              <span>Base URL</span>
+              <input id="aiBaseUrl" type="url" autocomplete="off" spellcheck="false" placeholder="https://api.deepseek.com/v1">
+            </label>
+            <label class="field">
+              <span>API Key</span>
+              <input id="aiKey" type="password" autocomplete="new-password" spellcheck="false" placeholder="sk-...">
+            </label>
+            <label class="field">
+              <span>模型名称</span>
+              <input id="aiModel" type="text" autocomplete="off" spellcheck="false" placeholder="deepseek-chat">
+            </label>
+            <label class="field field--wide field--range">
+              <span>分析温度 <b id="aiTempVal">0.4</b><small>越低越稳健，越高越发散</small></span>
+              <input id="aiTemp" type="range" min="0" max="1" step="0.1" value="0.4">
+            </label>
+            <label class="check-field">
+              <input type="checkbox" id="aiThinking">
+              <span class="check-box" aria-hidden="true"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+              <span>深度思考（GLM-4.7 / GLM-4.5 推理模型：先推理再回答，约 1–2 分钟出正文，推理过程可展开查看；关闭后约 2 秒出字。仅对智谱系列生效，也可在 AI 面板底部快捷切换）</span>
+            </label>
+          </div>
+          <div class="form-actions">
+            <button class="btn btn--ghost" id="btnTestAi" type="button">测试连接</button>
+            <button class="btn btn--text-danger" id="btnClearAi" type="button">清除 AI 密钥</button>
+            <span class="form-result" id="aiTestResult"></span>
+          </div>
+        </section>
+      </div>
+
+      <footer class="modal__foot">
+        <span class="modal__path">配置保存在本机 <code id="configPath">data/config.json</code> · 密钥仅服务端使用，不会返回浏览器</span>
+        <div class="modal__foot-actions">
+          <button class="btn btn--ghost" id="btnCancelSettings" type="button">取消</button>
+          <button class="btn btn--primary" id="btnSaveSettings" type="button">保存设置</button>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+
+  <script src="/vendor/lightweight-charts.js"></script>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

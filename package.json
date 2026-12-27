@@ -1,0 +1,24 @@
+{
+  "name": "qingtian-okx-terminal",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "情天 QingTian：基于 OKX API 的实时永续合约行情终端，内置全量技术指标、AI 大模型流式分析与全市场扫描",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=18.17"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "lightweight-charts": "4.2.3",
+    "undici": "^8.14.1",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.49.1"
+  }
+}
