@@ -331,6 +331,7 @@ export const SCAN_SYSTEM_PROMPT = `你叫「情天」，是一位专注技术面
 - 2 个规则评分高但你认为此刻不宜动手的候选及原因；1 个应明确回避的候选及原因。
 ## 持仓与组合建议
 - 用户现有持仓（来自账户数据）与前三名方向是否重叠或冲突；同标的先给旧仓去留方案，方向相反的说明先平旧仓再开新仓。
+- 候选池里带【用户当前持仓 ★】标记的合约就是用户已开的仓位：必须逐一给出明确去留结论（继续持有 / 减仓 / 立即平掉）与理由；若该持仓评分已反转或逼近强阻力/支撑，明确提示立即处理。
 - 若同时执行前三名：合计保证金占用 / 风险预算（占总权益 %）、单笔最大亏损上限、总杠杆上限；保证金占用已高时明确最多再开几个。
 - 给出一句执行顺序：先做哪一个、哪一个需要等回踩或反弹确认再进。
 
@@ -364,7 +365,8 @@ export function buildScanContext(scan) {
   scan.candidates.forEach((c, idx) => {
     const ref = c.price;
     const dirTxt = c.score >= 0 ? '做多' : '做空';
-    lines.push(`【${idx + 1}】${c.instId}（${c.name}）｜规则方向：${dirTxt}｜现价 ${fmtPrice(c.price, ref)}｜24h ${fmtPct(c.chg24h)}｜本周期涨跌 ${fmtPct(c.chgBar)}｜规则评分 ${c.score > 0 ? '+' : ''}${c.score}（${c.label}，置信度 ${c.confidence}%）｜趋势 ${c.dims?.trend ?? '—'} / 动能 ${c.dims?.momentum ?? '—'} / 量能 ${c.dims?.volume ?? '—'}`);
+    const heldTag = c.held ? '【用户当前持仓 ★ 必须评估去留】' : '';
+    lines.push(`【${idx + 1}】${c.instId}（${c.name}）${heldTag}｜规则方向：${dirTxt}｜现价 ${fmtPrice(c.price, ref)}｜24h ${fmtPct(c.chg24h)}｜本周期涨跌 ${fmtPct(c.chgBar)}｜规则评分 ${c.score > 0 ? '+' : ''}${c.score}（${c.label}，置信度 ${c.confidence}%）｜趋势 ${c.dims?.trend ?? '—'} / 动能 ${c.dims?.momentum ?? '—'} / 量能 ${c.dims?.volume ?? '—'}`);
     lines.push(`    指标：RSI6 ${trimNum(c.rsi6, 2)} / RSI12 ${trimNum(c.rsi12, 2)} / RSI24 ${trimNum(c.rsi24, 2)}｜KDJ K ${trimNum(c.k, 2)} D ${trimNum(c.d, 2)} J ${trimNum(c.j, 2)}｜MACD DIF ${trimNum(c.dif, 5)} DEA ${trimNum(c.dea, 5)} 柱 ${trimNum(c.hist, 5)}（前值 ${trimNum(c.histPrev, 5)}）｜均线 MA5 ${fmtPrice(c.ma5, ref)} / MA10 ${fmtPrice(c.ma10, ref)} / MA20 ${fmtPrice(c.ma20, ref)} / MA60 ${fmtPrice(c.ma60, ref)}｜BOLL 上 ${fmtPrice(c.bollUpper, ref)} 中 ${fmtPrice(c.bollMid, ref)} 下 ${fmtPrice(c.bollLower, ref)}（带宽 ${trimNum(c.bollWidth, 2)}%）｜ATR ${fmtPrice(c.atr, ref)}（${trimNum(c.atrPct, 2)}%）｜量比 ${trimNum(c.volRatio, 2)}`);
     const resTxt = (c.resistances || []).map((x) => `${fmtPrice(x.price, ref)}（${x.label}，+${Math.abs(Number(x.distancePct) || 0).toFixed(2)}%）`).join('、') || '暂无明显阻力';
     const supTxt = (c.supports || []).map((x) => `${fmtPrice(x.price, ref)}（${x.label}，${Number(x.distancePct) || 0}%）`).join('、') || '暂无明显支撑';

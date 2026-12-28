@@ -35,7 +35,11 @@ function mergeConfig(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const okx = src.okx && typeof src.okx === 'object' ? src.okx : {};
   const ai = src.ai && typeof src.ai === 'object' ? src.ai : {};
+  const access = src.access && typeof src.access === 'object' ? src.access : {};
   return {
+    access: {
+      pin: typeof access.pin === 'string' ? access.pin : ''
+    },
     okx: {
       apiKey: typeof okx.apiKey === 'string' ? okx.apiKey : '',
       secretKey: typeof okx.secretKey === 'string' ? okx.secretKey : '',

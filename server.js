@@ -3,6 +3,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { Agent, setGlobalDispatcher } from 'undici';
@@ -60,6 +61,7 @@ import {
   testAIConnection
 } from './src/ai.js';
 import { attachMarketRelay, ALLOWED_BARS } from './src/ws-relay.js';
+import { createGuardian, appendAutoTrade } from './src/guardian.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -446,6 +448,20 @@ async function scanSwapMarket({ bar = '1H', top = SCAN_POOL_DEFAULT, candidateLi
   const totalSwaps = all.length;
   const totalVol = all.reduce((s, x) => s + x.volUsd, 0) || 1;
   const scanPool = all.slice(0, Math.min(top, totalSwaps));
+  const heldIds = new Set();
+  // 把当前持仓强制纳入扫描：守护与 AI 都要能评估已开仓位
+  try {
+    const cfgNow = loadConfig();
+    if (isOkxConfigured(cfgNow)) {
+      const acct = await fetchAccountState(cfgNow);
+      for (const p of acct?.positions || []) {
+        if (p.instId && isSwapInst(p.instId) && !scanPool.some((s) => s.instId === p.instId)) {
+          scanPool.push({ instId: p.instId, last: p.last || p.markPx || 0, high24h: 0, low24h: 0, chg24h: 0, volUsd: Math.abs(p.notionalUsd) || 0 });
+        }
+        if (p.instId) heldIds.add(p.instId);
+      }
+    }
+  } catch { /* 账户读取失败不影响扫描 */ }
   const coveredVol = scanPool.reduce((s, x) => s + x.volUsd, 0);
   const volumeCoveragePct = Math.round((coveredVol / totalVol) * 1000) / 10;
 
@@ -567,6 +583,16 @@ async function scanSwapMarket({ bar = '1H', top = SCAN_POOL_DEFAULT, candidateLi
     }
   }
   pool = pool.sort(absSort).slice(0, candidateLimit);
+  // 强制纳入当前持仓合约：守护与 AI 必须每次评估已开仓位的去留
+  const inPool = new Set(pool.map((x) => x.instId));
+  for (const x of analyzed) {
+    if (heldIds.has(x.instId) && !inPool.has(x.instId)) {
+      x.held = true;
+      pool.push(x);
+      inPool.add(x.instId);
+    }
+  }
+  for (const x of pool) if (heldIds.has(x.instId)) x.held = true;
 
   onProgress?.({ phase: 'enrich', done: 0, total: pool.length, note: `正在补充候选池 ${pool.length} 个合约的资金费率…` });
   let enriched = 0;
@@ -665,6 +691,7 @@ function briefScan(scan) {
       confidence: c.confidence,
       fundingRate: c.fundingAvailable ? c.fundingRate : null,
       fundingIntervalH: c.fundingIntervalH || null,
+      held: Boolean(c.held),
       planLong: c.planLong ? { side: c.planLong.side, entry: c.price, stop: c.planLong.stop, t1: c.planLong.t1, t2: c.planLong.t2, riskPct: c.planLong.riskPct, rr1: c.planLong.rr1 } : null,
       planShort: c.planShort ? { side: c.planShort.side, entry: c.price, stop: c.planShort.stop, t1: c.planShort.t1, t2: c.planShort.t2, riskPct: c.planShort.riskPct, rr1: c.planShort.rr1 } : null
     }))
@@ -727,6 +754,69 @@ app.use(express.json({ limit: '256kb' }));
 app.use('/api', (req, res, next) => {
   res.setHeader('Cache-Control', 'no-store');
   next();
+});
+
+// ---------------- 访问口令（走隧道 / 局域网访问时保护交易接口） ----------------
+// data/config.json 中 access.pin 非空时启用：所有 /api 请求需带 X-QT-Pin 头或 ?pin= 参数。
+// 静态页面放行（前端拿到 401 后会弹出口令输入框，记住后自动携带）。
+app.use('/api', (req, res, next) => {
+  const pin = loadConfig()?.access?.pin;
+  if (!pin) return next();
+  if (req.get('X-QT-Pin') === pin || req.query.pin === pin) return next();
+  res.status(401).json({ ok: false, error: '需要访问口令', code: 'PIN_REQUIRED' });
+});
+
+// ---------------- 外网监听隧道（cloudflared 快速隧道，无需注册） ----------------
+const tunnelState = { proc: null, url: '', startedAt: 0, restarts: 0, lastExitAt: 0 };
+const TUNNEL_BIN = path.join(ROOT_DIR, 'bin', 'cloudflared.exe');
+
+function spawnTunnel() {
+  if (process.env.QT_NO_TUNNEL === '1') return;
+  if (!fs.existsSync(TUNNEL_BIN)) {
+    console.log('  ➜ 外网隧道:   未找到 bin/cloudflared.exe，跳过（手机可用局域网地址访问）');
+    return;
+  }
+  try {
+    let buf = '';
+    const proc = spawn(TUNNEL_BIN, [
+      'tunnel', '--no-autoupdate', '--edge-ip-version', '4',
+      '--url', `http://127.0.0.1:${PORT}`
+    ], { windowsHide: true });
+    tunnelState.proc = proc;
+    tunnelState.startedAt = Date.now();
+    const onData = (d) => {
+      buf += String(d);
+      const m = buf.match(/https:\/\/[a-z0-9][a-z0-9-]*\.trycloudflare\.com/i);
+      if (m && tunnelState.url !== m[0]) {
+        tunnelState.url = m[0];
+        console.log(`  ➜ 外网访问:   ${tunnelState.url}  （任何网络都可访问，需输入访问口令）`);
+        writeJsonFile(path.join(DATA_DIR, 'tunnel-url.json'), { url: tunnelState.url, startedAt: tunnelState.startedAt });
+      }
+      if (buf.length > 64 * 1024) buf = buf.slice(-16 * 1024);
+    };
+    proc.stdout.on('data', onData);
+    proc.stderr.on('data', onData);
+    proc.on('exit', () => {
+      tunnelState.proc = null;
+      tunnelState.url = '';
+      tunnelState.lastExitAt = Date.now();
+      tunnelState.restarts++;
+      const wait = Math.min(60 * 1000, 3000 * tunnelState.restarts);
+      console.log(`  ➜ 外网隧道退出，${Math.round(wait / 1000)} 秒后重连（第 ${tunnelState.restarts} 次）`);
+      if (!tunnelState.stopped) setTimeout(spawnTunnel, wait);
+    });
+  } catch (err) {
+    console.log(`  ➜ 外网隧道启动失败：${err?.message || err}`);
+  }
+}
+tunnelState.stopped = false;
+
+app.get('/api/tunnel', (req, res) => {
+  res.json({ ok: true, url: tunnelState.url || '', running: Boolean(tunnelState.proc), startedAt: tunnelState.startedAt });
+});
+
+app.get('/api/guardian/status', (req, res) => {
+  res.json({ ok: true, ...guardian.status() });
 });
 
 app.get('/api/health', (req, res) => {
@@ -1433,6 +1523,19 @@ app.post('/api/trade/auto', asyncRoute(async (req, res) => {
     }
     const ordId = first.ordId;
 
+    // 记录到守护名单：持仓守护机器人会持续跟踪该仓位（评分反转 / 跌破计划止损 / 深亏反向 → 自动平仓）
+    appendAutoTrade({
+      id: `AT-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      ts: Date.now(),
+      instId, side, ordId,
+      entry, stop, t1, t2,
+      sz: szStr, szUnits, ctVal,
+      marginPct, leverage,
+      margin: Number(margin.toFixed(4)),
+      notional: Number(notional.toFixed(2)),
+      status: 'open'
+    });
+
     // 下单后查询一次成交情况（尽力而为）
     let fill = { state: '', avgPx: 0, accFillSz: 0 };
     try {
@@ -1513,6 +1616,17 @@ app.use((err, req, res, next) => {
 const server = http.createServer(app);
 const wss = attachMarketRelay(server);
 
+// ---------------- 持仓守护：盯自动开的仓位，评分反转 / 跌破计划止损 / 深亏反向 → 自动平仓 ----------------
+const guardian = createGuardian({ fetchSnapshot, fetchAccountState, buildMessages, streamAI });
+const DATA_DIR = path.join(ROOT_DIR, 'data');
+
+function writeJsonFile(file, data) {
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(data, null, 2));
+  } catch { /* ignore */ }
+}
+
 server.listen(PORT, HOST, () => {
   console.log('');
   console.log('  情天 QingTian · Market Terminal');
@@ -1534,6 +1648,8 @@ server.listen(PORT, HOST, () => {
   console.log(`  ➜ 配置文件:   ${publicConfig().configPath}`);
   console.log('');
   warmUpstream();
+  guardian.start();
+  spawnTunnel();
   const timer = setInterval(warmUpstream, 90000);
   timer.unref?.();
 });

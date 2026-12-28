@@ -1,6 +1,48 @@
 import { computeAnalysis } from '/shared/indicators.js';
 import { getMeta, DEFAULT_STOCK_WATCH, DEFAULT_CRYPTO_WATCH, DEFAULT_SWAP_WATCH } from '/shared/market-meta.js';
 
+/* ==========================================================================
+   访问口令：所有 /api 请求自动携带 X-QT-Pin；401 时弹出输入框并自动重试
+   ========================================================================== */
+(function setupPinFetch() {
+  const PIN_KEY = 'qingtian_pin';
+  const orig = window.fetch.bind(window);
+  window.qtGetPin = () => localStorage.getItem(PIN_KEY) || '';
+  window.qtAskPin = () => {
+    const v = window.prompt('请输入访问口令（配置在电脑 data/config.json 的 access.pin）', localStorage.getItem(PIN_KEY) || '');
+    if (v != null && String(v).trim()) {
+      localStorage.setItem(PIN_KEY, String(v).trim());
+      return localStorage.getItem(PIN_KEY);
+    }
+    return null;
+  };
+  window.fetch = async (input, init = {}) => {
+    const url = typeof input === 'string' ? input : (input && input.url) || '';
+    const isApi = url.startsWith('/api') || url.startsWith('./api');
+    if (!isApi) return orig(input, init);
+    const pin = localStorage.getItem(PIN_KEY) || '';
+    const headers = new Headers(init && init.headers ? init.headers : (input && input.headers) || undefined);
+    if (pin) headers.set('X-QT-Pin', pin);
+    const res = await orig(input, { ...init, headers });
+    if (res.status === 401) {
+      let needPin = false;
+      try {
+        const j = await res.clone().json();
+        needPin = j && j.code === 'PIN_REQUIRED';
+      } catch { /* ignore */ }
+      if (needPin) {
+        const entered = window.qtAskPin();
+        if (entered) {
+          const headers2 = new Headers(init && init.headers ? init.headers : undefined);
+          headers2.set('X-QT-Pin', entered);
+          return orig(input, { ...init, headers: headers2 });
+        }
+      }
+    }
+    return res;
+  };
+})();
+
 const L = window.LightweightCharts;
 const { ColorType, CrosshairMode, LineStyle } = L;
 
@@ -358,6 +400,7 @@ const state = {
     voice: { listening: false, recog: null }
   },
   autoTrade: { enabled: true, running: false, lastSig: '', lastTs: 0 },
+  guardian: { data: null, loadedAt: 0 },
   voice: {
     listening: false,
     ending: false,
@@ -2901,10 +2944,11 @@ function renderScanPodium() {
     const tone = it.dir === '做多' ? 'long' : 'short';
     const chgCls = pctClass(c.chg24h);
     const chgHtml = c.chg24h != null ? ` <i class="${chgCls}">${escapeHtml(fmtPct(c.chg24h))}</i>` : '';
+    const heldBadge = c.held ? '<span class="scan-rank__held">★持仓</span>' : '';
     return `<button type="button" class="scan-rank scan-rank--${tone}" data-scan-inst="${escapeHtml(it.instId)}" title="${escapeHtml(it.instId)}${meta.name ? ` · ${escapeHtml(meta.name)}` : ''} · 点击切换到该合约图表">
       <span class="scan-rank__no">${it.rank}</span>
       <span class="scan-rank__main">
-        <span class="scan-rank__sym">${escapeHtml(ticker)}${showName ? `<small>${escapeHtml(meta.name)}</small>` : ''}</span>
+        <span class="scan-rank__sym">${escapeHtml(ticker)}${heldBadge}${showName ? `<small>${escapeHtml(meta.name)}</small>` : ''}</span>
         <span class="scan-rank__sub">${c.price != null ? escapeHtml(fmtPrice(c.price, c.price)) : escapeHtml(it.instId)}${chgHtml}</span>
       </span>
       <span class="scan-rank__side">
@@ -4135,6 +4179,11 @@ async function runAutoTradeForScan() {
       renderAutoTradeCard({ ok: false, skipped: true, reason: 'NO_PLAN', instId: pick.instId, side, error: 'AI 输出的第一名与候选池参考计划对不上，为安全起见已跳过本次自动开单' });
       return;
     }
+    // 信心门槛：评分置信度太低的机会不开单（保证大概率盈利优先）
+    if (Number(cand.confidence) < 55) {
+      renderAutoTradeCard({ ok: false, skipped: true, reason: 'LOW_CONFIDENCE', instId: pick.instId, side, error: `第一名 ${pick.instId} 的规则置信度只有 ${cand.confidence}%（低于 55% 门槛），本次扫描信号不够强，自动开单已跳过` });
+      return;
+    }
     const res = await fetch('/api/trade/auto', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -4162,6 +4211,75 @@ async function runAutoTradeForScan() {
     state.autoTrade.lastSig = sig;
     state.autoTrade.lastTs = Date.now();
   }
+}
+
+/* ==========================================================================
+   持仓守护状态 + 外网隧道地址（页脚 + 账户页卡片）
+   ========================================================================== */
+
+function guardianCardHtml() {
+  const g = state.guardian.data;
+  if (!g || !g.ok) return '';
+  const active = Array.isArray(g.active) ? g.active : [];
+  const logs = (g.recentLog || []).slice(0, 5).map((e) => {
+    const d = new Date(e.ts);
+    const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const lvl = e.action === 'CLOSED' ? 'bad' : (e.action === 'CLOSE_FAIL' || e.action === 'TICK_ERROR' ? 'err' : 'ok');
+    return `<div class="gc__log"><span>${hm}</span><b>${escapeHtml(e.instId || '—')}</b><i class="gc__lvl-${lvl}">${escapeHtml(String(e.reason || e.detail || '').slice(0, 60))}</i></div>`;
+  }).join('');
+  const posList = active.length
+    ? `<div class="gc__list">${active.map((t) => `<div class="gc__pos"><b>${escapeHtml(t.instId)}</b><span>${t.side === 'long' ? '多' : '空'}单 · 入场 ${escapeHtml(String(t.entry))} · 计划止损 ${escapeHtml(String(t.stop))} · 盯到离场为止</span></div>`).join('')}</div>`
+    : '<div class="gc__empty">当前没有机器人开出的仓位在跟踪</div>';
+  return `<div class="guardian-card"><div class="gc__head"><span class="gc__dot"></span>持仓守护运行中 · 每 75 秒盯一轮 · 已盯 <b>${active.length}</b> 个自动仓位${g.lastResult?.aiChecked ? ` · 本轮 AI 复查 ${g.lastResult.aiChecked} 次` : ''}</div>${posList}${logs ? `<div class="gc__logs"><div class="gc__logtitle">最近守护动作（评分反转 / 跌破止损 / 深亏反向 / AI 复查）</div>${logs}</div>` : ''}</div>`;
+}
+
+function appendGuardianCard() {
+  const el = $('#accountPane');
+  if (!el || !state.guardian.data) return;
+  if (el.querySelector('.guardian-card')) return;
+  if (!el.querySelector('.asset-row') && !el.querySelector('.patterns-empty')) return;
+  el.insertAdjacentHTML('afterbegin', guardianCardHtml());
+}
+
+async function refreshTunnelAndGuardian() {
+  try {
+    const t = await fetch('/api/tunnel').then((r) => r.json()).catch(() => null);
+    const el = $('#tunnelUrl');
+    if (el) {
+      if (t && t.ok && t.url) {
+        el.textContent = `🌐 ${t.url.replace('https://', '')}`;
+        el.href = t.url;
+        el.hidden = false;
+        el.onclick = (e) => {
+          e.preventDefault();
+          if (navigator.clipboard) navigator.clipboard.writeText(t.url).catch(() => {});
+          toast('外网隧道地址已复制，手机任何网络都能访问', 'info', 2600);
+        };
+      } else {
+        el.hidden = true;
+      }
+    }
+  } catch { /* ignore */ }
+  try {
+    const g = await fetch('/api/guardian/status').then((r) => r.json()).catch(() => null);
+    if (g && g.ok) {
+      state.guardian.data = g;
+      state.guardian.loadedAt = Date.now();
+      const chip = $('#guardianChip');
+      if (chip) {
+        chip.hidden = false;
+        chip.textContent = `🛡 守护·${g.activeCount || 0}仓`;
+        chip.onclick = (e) => {
+          e.preventDefault();
+          setPane('account');
+          const pane = $('#accountPane');
+          if (pane) pane.querySelector('.guardian-card')?.remove();
+          pane?.insertAdjacentHTML('afterbegin', guardianCardHtml());
+        };
+      }
+      appendGuardianCard();
+    }
+  } catch { /* ignore */ }
 }
 
 
@@ -5407,6 +5525,8 @@ async function init() {
 
   updateClock();
   setInterval(updateClock, 1000);
+  refreshTunnelAndGuardian();
+  setInterval(refreshTunnelAndGuardian, 90 * 1000);
 
   connectWS();
 

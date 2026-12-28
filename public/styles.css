@@ -5221,3 +5221,58 @@ body:not(.ai-wide) .pane--ai.has-article .ai-quick { display: none; }
   .quick-scan { height: 34px; padding: 0 12px; font-size: 12.5px; }
   .quick-scan span { display: inline; }
 }
+
+/* ==================================================================
+   v16 外网隧道 + 持仓守护
+   ================================================================== */
+
+.tunnel-chip, .guardian-chip {
+  color: #9ecbff; font-size: 11px; text-decoration: none;
+  padding: 1px 7px; border-radius: 99px; border: 1px solid rgba(158, 203, 255, 0.25);
+  max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block;
+  vertical-align: middle;
+}
+.tunnel-chip:hover, .guardian-chip:hover { border-color: rgba(158, 203, 255, 0.6); color: #cfe6ff; }
+.guardian-chip { color: #7fe6b1; border-color: rgba(127, 230, 177, 0.3); }
+.guardian-chip:hover { color: #b8f5d6; border-color: rgba(127, 230, 177, 0.6); }
+
+/* 扫描领奖台：持仓标记 */
+.scan-rank__held {
+  display: inline-block; margin-left: 5px; padding: 0 5px;
+  font-size: 9px; line-height: 15px; border-radius: 99px;
+  color: #ffd76a; border: 1px solid rgba(255, 215, 106, 0.45);
+  background: rgba(255, 215, 106, 0.1); vertical-align: 1px;
+}
+
+/* 账户页守护卡片 */
+.guardian-card {
+  margin: 0 0 12px; padding: 11px 13px; border-radius: 10px;
+  border: 1px solid rgba(127, 230, 177, 0.28);
+  background: linear-gradient(135deg, rgba(127, 230, 177, 0.07), rgba(64, 214, 137, 0.03));
+}
+.gc__head { display: flex; align-items: center; gap: 7px; font-size: 12px; color: #b8f5d6; font-weight: 600; flex-wrap: wrap; }
+.gc__head b { color: #7fe6b1; }
+.gc__dot {
+  width: 8px; height: 8px; border-radius: 50%; background: #40d689;
+  box-shadow: 0 0 0 3px rgba(64, 214, 137, 0.15); animation: gcPulse 1.6s infinite; flex: 0 0 8px;
+}
+@keyframes gcPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+.gc__list { margin-top: 8px; display: flex; flex-direction: column; gap: 5px; }
+.gc__pos { display: flex; gap: 8px; align-items: baseline; font-size: 11.5px; flex-wrap: wrap; }
+.gc__pos b { color: #eef0f3; }
+.gc__pos span { color: var(--muted, #9aa0ab); }
+.gc__empty { margin-top: 7px; font-size: 11.5px; color: var(--muted, #9aa0ab); }
+.gc__logs { margin-top: 9px; border-top: 1px dashed rgba(255, 255, 255, 0.08); padding-top: 7px; }
+.gc__logtitle { font-size: 10.5px; color: var(--faint, #6d737d); margin-bottom: 4px; }
+.gc__log { display: flex; gap: 8px; font-size: 11px; padding: 2px 0; align-items: baseline; }
+.gc__log span { color: var(--faint, #6d737d); flex: 0 0 34px; }
+.gc__log b { color: #cfd3da; flex: 0 0 auto; }
+.gc__log i { font-style: normal; color: var(--muted, #9aa0ab); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.gc__lvl-bad { color: #ffb36b !important; }
+.gc__lvl-err { color: #ff9d9d !important; }
+
+@media (max-width: 640px) {
+  .tunnel-chip, .guardian-chip { max-width: 150px; }
+  .gc__log { flex-wrap: wrap; }
+  .gc__log i { white-space: normal; flex: 1 1 100%; }
+}

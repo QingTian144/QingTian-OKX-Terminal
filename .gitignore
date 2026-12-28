@@ -1,6 +1,9 @@
 node_modules/
 data/config.json
 data/*.log
+data/auto-trades.json
+data/guardian-log.json
+data/tunnel-url.json
 .DS_Store
 Thumbs.db
 screenshots/
@@ -8,3 +11,4 @@ screenshots/
 *.log
 .env
 tmp/
+bin/
