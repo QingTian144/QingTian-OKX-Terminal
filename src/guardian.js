@@ -78,6 +78,7 @@ export function createGuardian({ fetchSnapshot, fetchAccountState, buildMessages
   let busy = false;
   let lastTickAt = 0;
   let lastResult = null;
+  let flaggedNow = [];
   let disposed = false;
 
   async function closePosition(cfg, pos, reason) {
@@ -137,10 +138,6 @@ export function createGuardian({ fetchSnapshot, fetchAccountState, buildMessages
         return;
       }
       const active = readAutoTrades().filter((t) => t.status === 'open' && t.instId && t.side);
-      if (!active.length) {
-        lastResult = { ...summary, note: '没有机器人开过的活跃仓位' };
-        return;
-      }
       const account = await fetchAccountState(cfg).catch(() => null);
       if (!account?.positions?.length) {
         // 持仓都空了：把还挂着 open 的记录标记为已离场
@@ -156,25 +153,22 @@ export function createGuardian({ fetchSnapshot, fetchAccountState, buildMessages
           }
         }
         if (changed) writeJson(TRADES_FILE, trades);
+        flaggedNow = [];
         lastResult = { ...summary, note: '当前无持仓' };
         return;
       }
 
       const doAiRecheck = tickCount % AI_RECHECK_EVERY_TICKS === AI_RECHECK_EVERY_TICKS - 1;
       const trades = readAutoTrades();
-      for (const t of active) {
+      const flagged = [];
+      // 遍历全部持仓：机器人开的 → 完整自动平仓规则；手动开的 → 风险告警（不代平，由用户一键处理）
+      for (const pos of account.positions) {
         summary.checked++;
-        const tradesRef = trades.find((x) => x.id === t.id) || t;
-        const pos = account.positions.find((p) => p.instId === t.instId);
-        if (!pos) {
-          if (tradesRef.status === 'open') {
-            tradesRef.status = 'closed';
-            tradesRef.closedTs = Date.now();
-            tradesRef.closeReason = '仓位已不存在（止盈 / 止损触发或手动平仓）';
-            appendLog({ level: 'info', instId: t.instId, action: 'GONE', side: t.side, reason: tradesRef.closeReason, detail: '守护检测到仓位已离场，自动关闭跟踪' });
-          }
-          continue;
-        }
+        const botTrade = trades.find((x) => x.status === 'open' && x.instId === pos.instId);
+        const isBot = Boolean(botTrade);
+        const t = isBot
+          ? { instId: botTrade.instId, side: botTrade.side, entry: botTrade.entry, stop: botTrade.stop, t1: botTrade.t1 }
+          : { instId: pos.instId, side: pos.side === 'short' ? 'short' : 'long', entry: pos.avgPx, stop: 0, t1: 0 };
 
         let snapshot = null;
         try {
@@ -188,21 +182,34 @@ export function createGuardian({ fetchSnapshot, fetchAccountState, buildMessages
         const uplRatio = pos.uplRatio || 0;
 
         let trigger = null;
-        if (t.side === 'long' && score <= -REVERSE_SCORE) trigger = { reason: `规则评分反转为空头（当前 ${score}，阈值 -${REVERSE_SCORE}），趋势与开仓方向相反`, kind: 'REVERSE' };
-        else if (t.side === 'short' && score >= REVERSE_SCORE) trigger = { reason: `规则评分反转为多头（当前 +${score}，阈值 +${REVERSE_SCORE}），趋势与开仓方向相反`, kind: 'REVERSE' };
-        else if (t.side === 'long' && last > 0 && last <= t.stop) trigger = { reason: `价格 ${last} 已跌破计划止损 ${t.stop} 但仓位仍在（OKX 止损单兜底）`, kind: 'STOP_BREACH' };
-        else if (t.side === 'short' && last > 0 && last >= t.stop) trigger = { reason: `价格 ${last} 已涨破计划止损 ${t.stop} 但仓位仍在（OKX 止损单兜底）`, kind: 'STOP_BREACH' };
+        if (t.side === 'long' && score <= -REVERSE_SCORE) trigger = { reason: `规则评分反转为空头（当前 ${score}，阈值 -${REVERSE_SCORE}），趋势与持仓方向相反`, kind: 'REVERSE' };
+        else if (t.side === 'short' && score >= REVERSE_SCORE) trigger = { reason: `规则评分反转为多头（当前 +${score}，阈值 +${REVERSE_SCORE}），趋势与持仓方向相反`, kind: 'REVERSE' };
+        else if (isBot && t.side === 'long' && last > 0 && t.stop > 0 && last <= t.stop) trigger = { reason: `价格 ${last} 已跌破计划止损 ${t.stop} 但仓位仍在（OKX 止损单兜底）`, kind: 'STOP_BREACH' };
+        else if (isBot && t.side === 'short' && last > 0 && t.stop > 0 && last >= t.stop) trigger = { reason: `价格 ${last} 已涨破计划止损 ${t.stop} 但仓位仍在（OKX 止损单兜底）`, kind: 'STOP_BREACH' };
         else if (uplRatio <= DEEP_LOSS_RATIO && ((t.side === 'long' && score < 0) || (t.side === 'short' && score > 0))) trigger = { reason: `浮亏 ${(uplRatio * 100).toFixed(1)}% 超过兜底线且评分反向（${score}）`, kind: 'DEEP_LOSS' };
 
         if (trigger) {
-          const r = await guardOne(tradesRef, pos, cfg, account, trigger, null);
-          if (r.closed) summary.closed++;
-          else summary.errors++;
+          if (isBot) {
+            const r = await guardOne(botTrade, pos, cfg, account, trigger, null);
+            if (r.closed) summary.closed++;
+            else summary.errors++;
+          } else {
+            // 手动仓：评分反转属实质风险，升级告警（不代平，用户一键平仓）
+            appendLog({ level: 'warn', instId: pos.instId, action: 'MANUAL_RISK', side: t.side, reason: `手动仓${trigger.reason}`, detail: `评分 ${score}｜浮盈亏比例 ${(uplRatio * 100).toFixed(1)}%｜建议立即在账户页一键平仓` });
+            flagged.push({ instId: pos.instId, side: t.side, uplRatio, score, kind: trigger.kind, level: 'warn' });
+            summary.held++;
+          }
           continue;
         }
         summary.held++;
 
-        if (doAiRecheck) {
+        // 手动仓深亏但方向未反转：提示关注（趋势未坏时不代平）
+        if (!isBot && uplRatio <= DEEP_LOSS_RATIO) {
+          appendLog({ level: 'info', instId: pos.instId, action: 'MANUAL_WATCH', side: t.side, reason: `手动仓浮盈亏比例 ${(uplRatio * 100).toFixed(1)}%（超过 -12% 兜底线），但评分 ${score} 与持仓方向一致，暂不触发`, detail: '趋势未坏；注意该仓当前没有自动止损，可在账户页减仓或补挂止损' });
+          flagged.push({ instId: pos.instId, side: t.side, uplRatio, score, kind: 'DEEP_LOSS_WATCH', level: 'info' });
+        }
+
+        if (isBot && doAiRecheck) {
           summary.aiChecked++;
           try {
             const q = GUARDIAN_QUESTION_TMPL(t.instId, t.side, t.entry, t.stop, t.t1, `${(uplRatio * 100).toFixed(2)}%`);
@@ -219,18 +226,19 @@ export function createGuardian({ fetchSnapshot, fetchAccountState, buildMessages
             });
             const head = text.slice(0, 60);
             if (head.includes('立即平仓')) {
-              const r = await guardOne(tradesRef, pos, cfg, account, { reason: `AI 复查判定立即平仓：${text.slice(0, 150)}`, kind: 'AI_RECHECK' }, text);
+              const r = await guardOne(botTrade, pos, cfg, account, { reason: `AI 复查判定立即平仓：${text.slice(0, 150)}`, kind: 'AI_RECHECK' }, text);
               if (r.closed) summary.closed++;
               else summary.errors++;
               summary.held--;
               continue;
             }
-            appendLog({ level: 'info', instId: t.instId, action: 'AI_HOLD', side: t.side, reason: `AI 复查：持有｜评分 ${score}｜浮亏比例 ${(uplRatio * 100).toFixed(1)}%`, detail: text.slice(0, 200) });
+            appendLog({ level: 'info', instId: t.instId, action: 'AI_HOLD', side: t.side, reason: `AI 复查：持有｜评分 ${score}｜浮盈亏比例 ${(uplRatio * 100).toFixed(1)}%`, detail: text.slice(0, 200) });
           } catch (err) {
             appendLog({ level: 'info', instId: t.instId, action: 'AI_SKIP', side: t.side, reason: 'AI 复查本次失败', detail: err?.message || '' });
           }
         }
       }
+      flaggedNow = flagged;
       writeJson(TRADES_FILE, trades);
       lastResult = { ...summary, note: '守护完成' };
     } catch (err) {
@@ -273,6 +281,7 @@ export function createGuardian({ fetchSnapshot, fetchAccountState, buildMessages
         lastResult,
         activeCount: active.length,
         active: active.map((t) => ({ instId: t.instId, side: t.side, entry: t.entry, stop: t.stop, t1: t.t1, openedTs: t.ts, marginPct: t.marginPct, leverage: t.leverage })),
+        flagged: flaggedNow || [],
         recentLog: readGuardianLog().slice(-14).reverse(),
         demo: Boolean(cfg?.okx?.demo)
       };

@@ -4227,10 +4227,11 @@ function guardianCardHtml() {
     const lvl = e.action === 'CLOSED' ? 'bad' : (e.action === 'CLOSE_FAIL' || e.action === 'TICK_ERROR' ? 'err' : 'ok');
     return `<div class="gc__log"><span>${hm}</span><b>${escapeHtml(e.instId || '—')}</b><i class="gc__lvl-${lvl}">${escapeHtml(String(e.reason || e.detail || '').slice(0, 60))}</i></div>`;
   }).join('');
+  const flagList = (g.flagged || []).map((f) => `<div class="gc__flag gc__flag--${f.level === 'warn' ? 'warn' : 'info'}"><b>⚠ ${escapeHtml(f.instId)}</b><span>${f.side === 'long' ? '多' : '空'}单 · 浮盈亏 ${(Number(f.uplRatio) * 100).toFixed(1)}% · 评分 ${f.score} · ${f.level === 'warn' ? '评分已反转，建议立即在下面持仓卡上点「平仓」跑路' : '深亏但趋势未坏，注意这仓没有自动止损'}</span></div>`).join('');
   const posList = active.length
     ? `<div class="gc__list">${active.map((t) => `<div class="gc__pos"><b>${escapeHtml(t.instId)}</b><span>${t.side === 'long' ? '多' : '空'}单 · 入场 ${escapeHtml(String(t.entry))} · 计划止损 ${escapeHtml(String(t.stop))} · 盯到离场为止</span></div>`).join('')}</div>`
-    : '<div class="gc__empty">当前没有机器人开出的仓位在跟踪</div>';
-  return `<div class="guardian-card"><div class="gc__head"><span class="gc__dot"></span>持仓守护运行中 · 每 75 秒盯一轮 · 已盯 <b>${active.length}</b> 个自动仓位${g.lastResult?.aiChecked ? ` · 本轮 AI 复查 ${g.lastResult.aiChecked} 次` : ''}</div>${posList}${logs ? `<div class="gc__logs"><div class="gc__logtitle">最近守护动作（评分反转 / 跌破止损 / 深亏反向 / AI 复查）</div>${logs}</div>` : ''}</div>`;
+    : '<div class="gc__empty">当前没有机器人开出的仓位在跟踪（手动开的仓也在每轮检查范围内，有风险会在这里告警）</div>';
+  return `<div class="guardian-card"><div class="gc__head"><span class="gc__dot"></span>持仓守护运行中 · 每 75 秒盯一轮全部持仓 · 已盯 <b>${active.length}</b> 个自动仓位${g.lastResult?.aiChecked ? ` · 本轮 AI 复查 ${g.lastResult.aiChecked} 次` : ''}</div>${flagList}${posList}${logs ? `<div class="gc__logs"><div class="gc__logtitle">最近守护动作（评分反转 / 跌破止损 / 深亏反向 / AI 复查）</div>${logs}</div>` : ''}</div>`;
 }
 
 function appendGuardianCard() {
@@ -4353,6 +4354,7 @@ function renderAccount() {
     : `<div class="patterns-empty">账户内暂无资产余额</div>`;
 
   const poss = Array.isArray(d.positions) ? d.positions : [];
+  const flagged = new Map((state.guardian.data?.flagged || []).map((f) => [f.instId, f]));
   const ps = d.posSummary || { count: poss.length, upl: 0, margin: 0, notional: 0 };
   const uplCls = (Number(ps.upl) || 0) >= 0 ? 'up' : 'down';
   const fmtPnlUsd = (v) => {
@@ -4368,13 +4370,18 @@ function renderAccount() {
     const mode = p.mgnMode === 'isolated' ? '逐仓' : p.mgnMode === 'cross' ? '全仓' : '';
     const liq = Number(p.liqPx) > 0 ? fmtPrice(p.liqPx, ref) : '—';
     const ratio = Number(p.uplRatio) || 0;
-    return `<div class="pos-card">
+    const fl = flagged.get(p.instId);
+    const closeBtn = `<button type="button" class="pos-close" data-close-inst="${escapeHtml(p.instId)}" title="市价平掉这个仓位（点一次后 2.6 秒内再点确认）">平仓</button>`;
+    const flagBadge = fl ? `<span class="pos-flag pos-flag--${fl.level === 'warn' ? 'warn' : 'info'}" title="${escapeHtml(String(fl.kind) + '：评分 ' + fl.score)}">⚠ ${fl.level === 'warn' ? '守护告警' : '深亏关注'}</span>` : '';
+    return `<div class="pos-card${fl ? ' pos-card--flagged' : ''}">
       <div class="pos-card__top">
         <span class="pos-side pos-side--${isLong ? 'long' : 'short'}">${isLong ? '多' : '空'}</span>
         ${coinHtml(meta, 'pos-coin')}
         <div class="pos-name"><b>${escapeHtml(meta.ticker)}<small>/${escapeHtml(meta.quote)} 永续</small></b><span>${lev ? `${escapeHtml(lev)}x` : ''}${mode ? ` · ${mode}` : ''}</span></div>
         <div class="pos-pnl ${pnlCls}"><b>${fmtPnlUsd(p.upl)}</b><small>${fmtPct(ratio * 100)}</small></div>
+        ${closeBtn}
       </div>
+      ${flagBadge}
       <div class="pos-grid">
         <div><span>持仓张数</span><b>${fmtSize(Math.abs(Number(p.pos) || 0))} 张</b></div>
         <div><span>开仓均价</span><b>${fmtPrice(p.avgPx, ref)}</b></div>
@@ -4403,7 +4410,7 @@ function renderAccount() {
     <div class="pos-title-row pos-title-row--assets"><h4>资产余额</h4><span>${details.length} 个币种</span></div>
     <div class="asset-list">${rows}</div>
     ${acc.error ? `<div class="account-error">${escapeHtml(acc.error)}</div>` : ''}
-    <div class="account-foot"><span>只读展示 · 不执行任何交易</span><span>OKX ${d.demo ? '模拟盘' : '实盘'}账户</span></div>`;
+    <div class="account-foot"><span>持仓守护已启用 · 机器人仓自动跑路 · 手动仓告警提示</span><span>OKX ${d.demo ? '模拟盘' : '实盘'}账户</span></div>`;
 }
 
 async function loadAccount() {
@@ -5325,6 +5332,43 @@ function bindEvents() {
 
   // 账户面板
   $('#accountPane').addEventListener('click', (e) => {
+    const closeBtn = e.target.closest('[data-close-inst]');
+    if (closeBtn) {
+      const instId = closeBtn.dataset.closeInst;
+      if (closeBtn.dataset.armed !== '1') {
+        closeBtn.dataset.armed = '1';
+        closeBtn.classList.add('is-armed');
+        closeBtn.textContent = '确认平仓？';
+        setTimeout(() => {
+          if (closeBtn.isConnected) {
+            closeBtn.dataset.armed = '';
+            closeBtn.classList.remove('is-armed');
+            closeBtn.textContent = '平仓';
+          }
+        }, 2600);
+        return;
+      }
+      closeBtn.disabled = true;
+      closeBtn.textContent = '平仓中…';
+      fetch('/api/trade/close', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ instId }),
+        signal: AbortSignal.timeout(20000)
+      }).then((r) => r.json()).then((j) => {
+        if (j?.ok) {
+          toast(`已提交市价平仓：${instId}，成交后持仓自动消失`, 'info', 4200);
+        } else {
+          toast(j?.error || '平仓失败', 'warn', 4200);
+        }
+      }).catch((err) => {
+        toast(err?.message || '平仓请求失败', 'warn', 4200);
+      }).finally(() => {
+        loadAccount();
+        setTimeout(refreshTunnelAndGuardian, 1200);
+      });
+      return;
+    }
     const btn = e.target.closest('[data-account-action]');
     if (!btn) return;
     const action = btn.dataset.accountAction;

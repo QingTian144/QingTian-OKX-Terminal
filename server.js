@@ -1369,6 +1369,39 @@ function fmtSz(sz, lotSz) {
   return num(sz).toFixed(decCount(num(lotSz) > 0 ? lotSz : 1));
 }
 
+app.post('/api/trade/close', asyncRoute(async (req, res) => {
+  const cfg = loadConfig();
+  if (!isOkxConfigured(cfg)) {
+    res.status(400).json({ ok: false, error: '尚未配置 OKX API 密钥', code: 'OKX_NOT_CONFIGURED' });
+    return;
+  }
+  let instId;
+  try { instId = assertInstId(req.body?.instId); } catch (err) {
+    res.status(400).json({ ok: false, error: err.message, code: 'BAD_INSTID' });
+    return;
+  }
+  try {
+    const acct = await fetchAccountState(cfg);
+    const pos = (acct.positions || []).find((p) => p.instId === instId);
+    if (!pos) {
+      res.json({ ok: false, error: `${instId} 当前没有持仓`, code: 'NO_POSITION' });
+      return;
+    }
+    const body = { instId, mgnMode: pos.mgnMode === 'isolated' ? 'isolated' : 'cross', autoCxl: 'false' };
+    if (pos.posSide && pos.posSide !== 'net') body.posSide = pos.posSide;
+    const r = await okxPrivatePost('/api/v5/trade/close-position', body, cfg);
+    const first = Array.isArray(r) ? r[0] : r;
+    if (!first || first.sCode !== '0') {
+      res.json({ ok: false, error: `平仓请求被 OKX 拒绝（代码 ${first?.sCode || '—'}）：${first?.sMsg || '未知原因'}`, code: 'CLOSE_REJECTED' });
+      return;
+    }
+    res.json({ ok: true, instId, side: pos.side, upl: pos.upl, ordId: first.ordId, ts: Date.now() });
+  } catch (err) {
+    const message = err instanceof OkxError ? err.message : `平仓失败：${err?.message || '未知错误'}`;
+    res.status(err?.status && err.status >= 400 && err.status < 500 ? err.status : 502).json({ ok: false, error: message, code: err?.code || 'CLOSE_ERROR' });
+  }
+}));
+
 app.post('/api/trade/auto', asyncRoute(async (req, res) => {
   const cfg = loadConfig();
   if (!isOkxConfigured(cfg)) {
