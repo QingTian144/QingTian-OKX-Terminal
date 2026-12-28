@@ -1,0 +1,16 @@
+{
+  "name": "情天 QingTian · 永续合约行情终端",
+  "short_name": "情天",
+  "description": "OKX 永续合约实时行情、技术指标、AI 策略分析与全市场扫描",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "icons": [
+    { "src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png", "purpose": "any" },
+    { "src": "/favicon.png", "sizes": "64x64", "type": "image/png", "purpose": "any" }
+  ]
+}

@@ -9,6 +9,11 @@
   <title>情天 QingTian · 永续合约行情终端</title>
   <link rel="icon" type="image/png" href="/favicon.png">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/manifest.json">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="情天">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body class="wall-on">
@@ -59,6 +64,10 @@
         <div class="status-pill" id="wsStatus" data-state="connecting" title="OKX 实时行情连接状态">
           <span class="status-dot"></span><span class="status-text" id="wsStatusText">连接行情</span>
         </div>
+        <button class="quick-scan" id="btnQuickScan" type="button" title="一键扫描并自动开单：全市场永续扫描 → 自动把第一名（估计胜率最高）按参考计划市价入场并挂止盈止损（受「自动开单」开关控制）">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2L4.5 13.5H11l-1 8.5L19.5 10H13l0-8z"/></svg>
+          <span>一键扫描</span>
+        </button>
         <button class="ai-chip" id="aiStatusChip" type="button" title="AI 策略引擎">
           <span class="ai-chip__spark" aria-hidden="true"></span><span class="ai-chip__text" id="aiStatusText">AI 待配置</span>
         </button>

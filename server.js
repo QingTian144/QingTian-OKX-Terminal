@@ -1,6 +1,7 @@
 import express from 'express';
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
@@ -64,7 +65,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 8787;
-const HOST = process.env.HOST || '127.0.0.1';
+// 默认监听所有网卡：方便手机在同一局域网直接访问；只允许本机访问可设置 HOST=127.0.0.1
+const HOST = process.env.HOST || '0.0.0.0';
 const APP_NAME = '情天 QingTian · Market Terminal';
 
 class ApiError extends Error {
@@ -1515,6 +1517,19 @@ server.listen(PORT, HOST, () => {
   console.log('');
   console.log('  情天 QingTian · Market Terminal');
   console.log(`  ➜ 本地访问:   http://localhost:${PORT}`);
+  if (HOST === '0.0.0.0') {
+    const nets = os.networkInterfaces();
+    const lanIps = [];
+    for (const list of Object.values(nets)) {
+      for (const n of list || []) {
+        if (n.family === 'IPv4' && !n.internal) lanIps.push(n.address);
+      }
+    }
+    for (const ip of lanIps) {
+      console.log(`  ➜ 手机访问:   http://${ip}:${PORT}  （手机与电脑连同一 Wi-Fi，Safari 打开后可「添加到主屏幕」）`);
+    }
+    if (!lanIps.length) console.log('  ➜ 手机访问:   未检测到局域网网卡地址');
+  }
   console.log(`  ➜ 数据源:     OKX 公共行情（无需密钥） + 可选只读账户`);
   console.log(`  ➜ 配置文件:   ${publicConfig().configPath}`);
   console.log('');

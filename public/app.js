@@ -2749,6 +2749,8 @@ function updateAiStreamingUi() {
   if (pane) pane.classList.toggle('is-streaming', streaming);
   const orb = $('#aiOrb');
   if (orb) orb.classList.toggle('is-thinking', streaming);
+  const qsBtn = $('#btnQuickScan');
+  if (qsBtn) qsBtn.classList.toggle('is-running', streaming && state.ai.mode === 'scan');
   updateAiLiveBadge();
 
   const chip = $('#aiStatusChip');
@@ -5033,6 +5035,13 @@ function bindEvents() {
       else startAnalysis(state.ai.question || DEFAULT_QUESTION);
     } else if (action === 'copy') copyAiContent();
     else if (action === 'speak') speakAiContent();
+  });
+
+  // 一键扫描（顶栏）：切到 AI 面板并直接发起全市场扫描；「自动开单」开关开启时扫描完会自动入场第一名
+  $('#btnQuickScan')?.addEventListener('click', () => {
+    setPane('ai');
+    startAnalysis(SCAN_QUESTION, { mode: 'scan' });
+    toast('已开始全市场扫描，完成后将按第一名计划自动开单（若自动开单开关为开）', 'info', 4200);
   });
 
   // 全市场扫描按钮（底部工具栏）
