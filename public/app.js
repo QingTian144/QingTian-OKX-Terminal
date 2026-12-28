@@ -33,6 +33,7 @@ const LS_UI = 'qingtian_ui_v2';
 const LS_ALERTS = 'qingtian_alerts_v1';
 const LS_CUSTOM = 'qingtian_watch_v1';
 const LS_CHAT = 'qingtian_chat_v1';
+const LS_AUTOTRADE = 'qingtian_autotrade_v1';
 const INST_RE = /^[A-Z0-9]{2,16}-[A-Z0-9]{2,10}(?:-SWAP)?$/;
 
 const AI_PRESETS = [
@@ -356,6 +357,7 @@ const state = {
     clearArm: 0,
     voice: { listening: false, recog: null }
   },
+  autoTrade: { enabled: true, running: false, lastSig: '', lastTs: 0 },
   voice: {
     listening: false,
     ending: false,
@@ -3294,6 +3296,10 @@ async function startAnalysis(question = DEFAULT_QUESTION, opts = {}) {
       }
       if (state.ai.content.trim()) {
         finalizeAiArticle();
+        // 扫描完成后：自动把第一名（估计胜率最高）按参考计划真实入场（开关控制）
+        if (state.ai.mode === 'scan' && !state.ai.error && !state.ai.stopped) {
+          setTimeout(runAutoTradeForScan, 800);
+        }
       } else if (state.ai.error) {
         showAiErrorState(state.ai.error);
       } else {
@@ -4036,6 +4042,124 @@ function toggleChatVoice() {
   btn?.classList.add('is-listening');
   toast('正在聆听，说话内容会填进输入框；点一下麦克风结束', 'info', 2600);
   try { rec.start(); } catch { /* ignore */ }
+}
+
+/* ==========================================================================
+   扫描后自动开单：每次手动扫描完成后，把第一名（估计胜率最高）按参考计划真实入场
+   ========================================================================== */
+
+const AUTO_TRADE_MARGIN_PCT = 5;   // 保证金占总权益比例
+const AUTO_TRADE_LEVERAGE = 5;     // 杠杆倍数
+
+function loadAutoTradePref() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LS_AUTOTRADE) || '{}');
+    if (typeof raw.enabled === 'boolean') state.autoTrade.enabled = raw.enabled;
+  } catch { /* 默认开启 */ }
+}
+
+function saveAutoTradePref() {
+  try { localStorage.setItem(LS_AUTOTRADE, JSON.stringify({ enabled: state.autoTrade.enabled })); } catch { /* ignore */ }
+}
+
+function syncAutoTradeUi() {
+  const btn = $('#btnAutoTrade');
+  if (!btn) return;
+  btn.classList.toggle('is-on', Boolean(state.autoTrade.enabled));
+  btn.setAttribute('aria-pressed', String(Boolean(state.autoTrade.enabled)));
+  const span = btn.querySelector('span');
+  if (span) span.textContent = state.autoTrade.enabled ? '自动开单·开' : '自动开单·关';
+}
+
+function atcFmt(x, d = 2) {
+  const n = Number(x);
+  return Number.isFinite(n) && n !== 0 ? n.toFixed(d) : '—';
+}
+
+function renderAutoTradeCard(r) {
+  const out = $('#aiOutput');
+  if (!out) return;
+  const dirTxt = r.side === 'short' ? '做空' : '做多';
+  let head;
+  let rows = [];
+  if (r.ok && r.dryRun) {
+    head = `🧪 干跑验证通过 · ${r.instId} ${dirTxt}`;
+    rows = [
+      ['数量', `${r.szStr} 张（每张面值 ${atcFmt(r.ctVal, 4)}）`],
+      ['保证金', `${atcFmt(r.margin, 2)} USDT × ${r.leverage} 倍杠杆`],
+      ['名义价值', `${atcFmt(r.notional, 2)} USDT`],
+      ['止损触发价', r.slTrigger ?? '—'],
+      ['止盈触发价', r.tpTrigger ?? '—'],
+      ['账户权益', `${atcFmt(r.totalEq, 2)} USDT`]
+    ];
+  } else if (r.ok) {
+    head = `✅ 已按计划自动开单 · ${r.instId} ${dirTxt}`;
+    rows = [
+      ['订单状态', r.fill?.state === 'filled' ? '已成交' : (r.fill?.state === 'live' ? '已提交/部分成交' : '已提交')],
+      ['成交均价', r.fill?.avgPx > 0 ? atcFmt(r.fill.avgPx, 6) : '市价单'],
+      ['数量', `${r.sz} 张（每张面值 ${atcFmt(r.ctVal, 4)}）`],
+      ['止损触发', r.slTrigger ?? '—'],
+      ['止盈触发', r.tpTrigger ?? '—'],
+      ['保证金', `${atcFmt(r.margin, 2)} USDT × ${r.leverage} 倍杠杆`],
+      ['订单号', r.ordId || '—'],
+      ['账户模式', r.demo ? '模拟盘' : '实盘']
+    ];
+  } else {
+    head = `${r.skipped ? '⏭️ 自动开单已跳过' : '⚠️ 自动开单失败'} · ${r.instId || ''}`;
+    rows = [
+      ['方向', dirTxt],
+      ['原因', r.error || '未知']
+    ];
+  }
+  const rowsHtml = rows.map(([k, v]) => `<div class="atc__row"><span>${escapeHtml(String(k))}</span><b>${escapeHtml(String(v))}</b></div>`).join('');
+  const tone = r.ok && !r.dryRun ? 'ok' : (r.ok ? 'dry' : 'err');
+  out.insertAdjacentHTML('afterbegin', `<div class="auto-trade-card auto-trade-card--${tone}"><div class="atc__head">${escapeHtml(head)}</div><div class="atc__body">${rowsHtml}</div></div>`);
+}
+
+async function runAutoTradeForScan() {
+  if (!state.autoTrade.enabled || state.autoTrade.running) return;
+  const top = Array.isArray(state.ai.scanTop) ? state.ai.scanTop : [];
+  if (top.length < 3) return;
+  const sig = state.ai.scanSig;
+  if (!sig || sig === state.autoTrade.lastSig) return;
+  const pick = top.find((x) => x.rank === 1) || top[0];
+  const side = pick.dir === '做空' ? 'short' : 'long';
+  const cand = (state.ai.scan?.candidates || []).find((c) => c.instId === pick.instId);
+  const plan = side === 'long' ? cand?.planLong : cand?.planShort;
+
+  state.autoTrade.running = true;
+  try {
+    if (!cand || !plan || !(plan.stop > 0) || !(plan.t1 > 0)) {
+      renderAutoTradeCard({ ok: false, skipped: true, reason: 'NO_PLAN', instId: pick.instId, side, error: 'AI 输出的第一名与候选池参考计划对不上，为安全起见已跳过本次自动开单' });
+      return;
+    }
+    const res = await fetch('/api/trade/auto', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        instId: pick.instId,
+        side,
+        entry: cand.price,
+        stop: plan.stop,
+        t1: plan.t1,
+        t2: plan.t2 || 0,
+        marginPct: AUTO_TRADE_MARGIN_PCT,
+        leverage: AUTO_TRADE_LEVERAGE
+      }),
+      signal: AbortSignal.timeout(30000)
+    });
+    const j = await res.json().catch(() => ({ ok: false, error: `服务返回 HTTP ${res.status}`, skipped: true, instId: third.instId, side }));
+    renderAutoTradeCard(j);
+    if (j.ok && !j.dryRun) toast(`已按第一名计划自动开单：${j.instId} ${j.side === 'short' ? '做空' : '做多'} ${j.sz} 张，止盈止损已挂上`, 'info', 5200);
+    else if (j.skipped || !j.ok) toast(j.error || '自动开单未执行', j.skipped ? 'info' : 'warn', 5200);
+  } catch (err) {
+    renderAutoTradeCard({ ok: false, instId: pick.instId, side, error: err?.name === 'TimeoutError' || err?.name === 'AbortError' ? '开单请求超时（30 秒），请手动确认是否已成交' : (err?.message || '自动开单请求失败') });
+    toast('自动开单请求失败，详情见扫描报告上方的开单卡片', 'warn', 4200);
+  } finally {
+    state.autoTrade.running = false;
+    state.autoTrade.lastSig = sig;
+    state.autoTrade.lastTs = Date.now();
+  }
 }
 
 
@@ -4916,6 +5040,20 @@ function bindEvents() {
     startAnalysis(SCAN_QUESTION, { mode: 'scan' });
   });
 
+  // 扫描自动开单开关
+  $('#btnAutoTrade')?.addEventListener('click', () => {
+    state.autoTrade.enabled = !state.autoTrade.enabled;
+    saveAutoTradePref();
+    syncAutoTradeUi();
+    toast(
+      state.autoTrade.enabled
+        ? `扫描自动开单已开启（实盘）：每次手动扫描完成后，自动把估计胜率最高的第一名按参考计划市价入场，止盈止损同步挂上。保证金 ${AUTO_TRADE_MARGIN_PCT}% 权益 × ${AUTO_TRADE_LEVERAGE} 倍杠杆`
+        : '扫描自动开单已关闭，扫描只出报告不再下单',
+      state.autoTrade.enabled ? 'warn' : 'info',
+      5600
+    );
+  });
+
   // 扫描结果前三名卡片：点击切换到该合约图表（保留扫描报告）
   $('#aiVerdict')?.addEventListener('click', (e) => {
     const card = e.target.closest('[data-scan-inst]');
@@ -5233,6 +5371,8 @@ function bindEvents() {
 
 async function init() {
   loadPrefs();
+  loadAutoTradePref();
+  syncAutoTradeUi();
   state.meta = getMeta(state.instId);
   syncWatchTabs();
   syncBarButtons();

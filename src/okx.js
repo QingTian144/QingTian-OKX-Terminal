@@ -58,16 +58,32 @@ async function parseOkxResponse(res, label) {
   }
   if (!res.ok) {
     if (json && json.code && json.code !== '0') {
-      throw new OkxError(friendlyMessage(json.code, json.msg), { code: String(json.code), status: 502, upstreamStatus: res.status });
+      throw new OkxError(bizErrorText(json, json.msg), { code: bizErrCode(json), status: 502, upstreamStatus: res.status });
     }
     if (res.status === 429) throw new OkxError('请求过于频繁，已触发 OKX 限频，请稍后再试', { code: '429', status: 429, upstreamStatus: 429 });
     throw new OkxError(`${label} HTTP ${res.status}`, { status: 502, upstreamStatus: res.status });
   }
   if (!json || typeof json !== 'object') throw new OkxError(`${label} 返回了无法解析的数据`, { status: 502 });
   if (json.code !== '0') {
-    throw new OkxError(friendlyMessage(json.code, json.msg), { code: String(json.code), status: 502, upstreamStatus: res.status });
+    throw new OkxError(bizErrorText(json, json.msg), { code: bizErrCode(json), status: 502, upstreamStatus: res.status });
   }
   return json.data;
+}
+
+// 交易类接口失败时，具体原因在 data[0].sMsg / sCode（外层往往只有 "All operations failed"），优先透出
+function bizErrorText(json, fallbackMsg) {
+  const d0 = Array.isArray(json?.data) ? json.data[0] : null;
+  const sMsg = d0?.sMsg || d0?.msg || '';
+  if (sMsg) {
+    const sCode = d0?.sCode ? `（代码 ${d0.sCode}）` : '';
+    return `OKX 返回错误：${sMsg}${sCode}`;
+  }
+  return friendlyMessage(json.code, fallbackMsg);
+}
+
+function bizErrCode(json) {
+  const d0 = Array.isArray(json?.data) ? json.data[0] : null;
+  return String(d0?.sCode || json?.code || '');
 }
 
 export async function okxPublicGet(pathname, params = {}) {
@@ -119,6 +135,42 @@ export async function okxPrivateGet(pathname, params = {}, cfg = loadConfig()) {
     throw new OkxError(aborted ? '连接 OKX 私有接口超时' : '无法连接 OKX 私有接口，请检查网络', { code: 'NETWORK', status: 502 });
   }
   return parseOkxResponse(res, 'OKX 私有接口');
+}
+
+// OKX 私有 POST（下单 / 设置杠杆等）。签名串：timestamp + POST + requestPath + body
+export async function okxPrivatePost(pathname, body = {}, cfg = loadConfig()) {
+  const { apiKey, secretKey, passphrase, demo } = cfg.okx;
+  if (!apiKey || !secretKey || !passphrase) {
+    throw new OkxError('尚未配置 OKX API 密钥，请先在「设置」中填写', { code: 'NOT_CONFIGURED', status: 400 });
+  }
+  const timestamp = new Date().toISOString();
+  const bodyStr = JSON.stringify(body);
+  const prehash = `${timestamp}POST${pathname}${bodyStr}`;
+  const sign = crypto.createHmac('sha256', secretKey).update(prehash).digest('base64');
+  const headers = {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+    'OK-ACCESS-KEY': apiKey,
+    'OK-ACCESS-SIGN': sign,
+    'OK-ACCESS-TIMESTAMP': timestamp,
+    'OK-ACCESS-PASSPHRASE': passphrase,
+    'User-Agent': 'qingtian-terminal/1.0'
+  };
+  if (demo) headers['x-simulated-trading'] = '1';
+
+  let res;
+  try {
+    res = await fetch(`${OKX_WEB_BASE}${pathname}`, {
+      method: 'POST',
+      headers,
+      body: bodyStr,
+      signal: AbortSignal.timeout(12000)
+    });
+  } catch (err) {
+    const aborted = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+    throw new OkxError(aborted ? '连接 OKX 交易接口超时' : '无法连接 OKX 交易接口，请检查网络', { code: 'NETWORK', status: 502 });
+  }
+  return parseOkxResponse(res, 'OKX 交易接口');
 }
 
 // ---------- 数据规范化 ----------

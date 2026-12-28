@@ -359,6 +359,10 @@
                 <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
                 <span>全市场扫描</span>
               </button>
+              <button class="think-toggle auto-trade-toggle" id="btnAutoTrade" type="button" aria-pressed="false" title="扫描后自动开单：每次手动扫描完成后，自动把第一名（估计胜率最高的那个）按系统参考计划市价入场，并挂上它自己给出的止损与第一目标止盈。使用 5% 权益保证金 × 5 倍杠杆（上限 20%/20 倍）；同一合约已有持仓会自动跳过；资金不够最小仓位会明确报错。实盘真金，请确认接受再开启。">
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2L4.5 13.5H11l-1 8.5L19.5 10H13l0-8z"/></svg>
+                <span>扫描自动开单</span>
+              </button>
               <button class="think-toggle" id="btnThinkToggle" type="button" aria-pressed="false" title="快速回答：约 2 秒开始出字、约 13 秒完成；深度思考：先推理再给正文（约 1–2 分钟），更严谨">快速回答</button>
               <button class="think-toggle" id="btnReadTheme" type="button" aria-pressed="false" title="切换 AI 回答的阅读背景：墨灰护眼 / 暖纸护眼">护眼纸</button>
               <label class="switch" title="开启后，切换标的或每 5 分钟自动调用一次大模型">

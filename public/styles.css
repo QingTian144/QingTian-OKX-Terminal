@@ -5152,3 +5152,47 @@ body:not(.ai-wide) .pane--ai.has-article .ai-quick { display: none; }
   .chat-msg { max-width: 94%; }
   .chat-compose { padding: 10px 10px 12px; }
 }
+
+/* ==================================================================
+   v14 扫描自动开单
+   ================================================================== */
+
+.auto-trade-toggle { color: var(--text-2, #cfd3da); }
+.auto-trade-toggle:hover { color: #fff; }
+.auto-trade-toggle.is-on {
+  color: #ffc95c;
+  border-color: rgba(255, 201, 92, 0.45);
+  background: rgba(255, 201, 92, 0.1);
+}
+
+.auto-trade-card {
+  margin: 10px 14px 0;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--panel-2, rgba(255, 255, 255, 0.03));
+  overflow: hidden;
+  font-size: 12px;
+}
+.auto-trade-card--ok { border-color: rgba(64, 214, 137, 0.4); background: rgba(64, 214, 137, 0.06); }
+.auto-trade-card--err { border-color: rgba(255, 122, 122, 0.42); background: rgba(255, 122, 122, 0.06); }
+.auto-trade-card--dry { border-color: rgba(124, 140, 255, 0.4); background: rgba(124, 140, 255, 0.06); }
+
+.atc__head { padding: 9px 13px; font-weight: 600; color: #eef0f3; border-bottom: 1px solid var(--border); }
+.auto-trade-card--ok .atc__head { color: #7fe6b1; }
+.auto-trade-card--err .atc__head { color: #ffb3b3; }
+.auto-trade-card--dry .atc__head { color: #b9c3ff; }
+
+.atc__body { padding: 6px 13px 9px; }
+.atc__row {
+  display: flex; justify-content: space-between; gap: 14px;
+  padding: 3.5px 0; border-bottom: 1px dashed rgba(255, 255, 255, 0.05);
+}
+.atc__row:last-child { border-bottom: 0; }
+.atc__row span { color: var(--muted, #9aa0ab); flex: 0 0 auto; }
+.atc__row b { color: var(--text, #e8eaee); font-weight: 500; text-align: right; word-break: break-all; }
+
+@media (max-width: 640px) {
+  .auto-trade-card { margin: 8px 10px 0; }
+  .atc__row { flex-direction: column; gap: 1px; }
+  .atc__row b { text-align: left; }
+}

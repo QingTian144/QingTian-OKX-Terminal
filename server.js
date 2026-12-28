@@ -30,6 +30,7 @@ import {
 import {
   okxPublicGet,
   okxPrivateGet,
+  okxPrivatePost,
   normalizeTicker,
   normalizeCandles,
   normalizeDepth,
@@ -128,6 +129,8 @@ async function getInstruments() {
         tickSz: r.tickSz,
         lotSz: r.lotSz,
         minSz: r.minSz,
+        ctVal: num(r.ctVal),
+        ctType: r.ctType || '',
         _search: buildSearchText(r.instId)
       };
     });
@@ -659,7 +662,9 @@ function briefScan(scan) {
       label: c.label,
       confidence: c.confidence,
       fundingRate: c.fundingAvailable ? c.fundingRate : null,
-      fundingIntervalH: c.fundingIntervalH || null
+      fundingIntervalH: c.fundingIntervalH || null,
+      planLong: c.planLong ? { side: c.planLong.side, entry: c.price, stop: c.planLong.stop, t1: c.planLong.t1, t2: c.planLong.t2, riskPct: c.planLong.riskPct, rr1: c.planLong.rr1 } : null,
+      planShort: c.planShort ? { side: c.planShort.side, entry: c.price, stop: c.planShort.stop, t1: c.planShort.t1, t2: c.planShort.t2, riskPct: c.planShort.riskPct, rr1: c.planShort.rr1 } : null
     }))
   };
 }
@@ -1253,6 +1258,201 @@ app.post('/api/ai/chat', async (req, res) => {
     if (!res.writableEnded) res.end();
   }
 });
+
+// ---------------- 扫描后自动开单（按参考计划市价入场 + 附加止盈止损） ----------------
+
+function decCount(v) {
+  const s = String(v);
+  const i = s.indexOf('.');
+  return i >= 0 ? s.length - i - 1 : 0;
+}
+
+function roundToTick(px, tickSz) {
+  const tick = num(tickSz) > 0 ? num(tickSz) : 0.001;
+  const dec = decCount(tick);
+  return (Math.round(num(px) / tick) * tick).toFixed(dec);
+}
+
+function fmtSz(sz, lotSz) {
+  return num(sz).toFixed(decCount(num(lotSz) > 0 ? lotSz : 1));
+}
+
+app.post('/api/trade/auto', asyncRoute(async (req, res) => {
+  const cfg = loadConfig();
+  if (!isOkxConfigured(cfg)) {
+    res.status(400).json({ ok: false, error: '尚未配置 OKX API 密钥，无法自动开单', code: 'OKX_NOT_CONFIGURED' });
+    return;
+  }
+  let instId;
+  try { instId = assertInstId(req.body?.instId); } catch (err) {
+    res.status(400).json({ ok: false, error: err.message, code: 'BAD_INSTID' });
+    return;
+  }
+  if (!isSwapInst(instId)) {
+    res.status(400).json({ ok: false, error: '自动开单只支持永续合约（-SWAP）', code: 'NOT_SWAP' });
+    return;
+  }
+  const side = req.body?.side === 'short' ? 'short' : 'long';
+  const stop = num(req.body?.stop);
+  const t1 = num(req.body?.t1);
+  const t2 = num(req.body?.t2);
+  const dryRun = Boolean(req.body?.dryRun);
+  // 保守上限：保证金最多占总权益 20%，杠杆最多 20 倍
+  const marginPct = Math.min(20, Math.max(1, num(req.body?.marginPct) || 5));
+  const leverage = Math.min(20, Math.max(1, Math.round(num(req.body?.leverage) || 5)));
+
+  try {
+    const inst = (await getInstruments()).find((x) => x.instId === instId && x.instType === 'SWAP');
+    if (!inst) {
+      res.status(404).json({ ok: false, error: `${instId} 不存在或已下线`, code: 'INST_NOT_FOUND' });
+      return;
+    }
+    const ctVal = inst.ctVal > 0 ? inst.ctVal : 1;
+    const lotSz = num(inst.lotSz) > 0 ? num(inst.lotSz) : 1;
+    const minSz = num(inst.minSz) > 0 ? num(inst.minSz) : 1;
+
+    const acct = await fetchAccountState(cfg);
+    if (!(acct.totalEq > 0)) {
+      res.status(400).json({ ok: false, error: '无法读取账户权益，自动开单取消', code: 'NO_EQUITY' });
+      return;
+    }
+    const existing = acct.positions.find((p) => p.instId === instId);
+    if (existing) {
+      res.json({ ok: false, skipped: true, reason: 'POSITION_EXISTS', error: `${instId} 已有持仓（${existing.side === 'long' ? '多' : '空'}单，开仓均价 ${existing.avgPx}），为避免同合约叠加仓位，本次自动开单已跳过`, instId, side });
+      return;
+    }
+
+    let entry = num(req.body?.entry);
+    if (!(entry > 0)) {
+      const rows = await okxPublicGet('/api/v5/market/ticker', { instId });
+      entry = num(Array.isArray(rows) ? rows[0]?.last : 0);
+    }
+    if (!(entry > 0)) {
+      res.status(400).json({ ok: false, error: '无法获取最新价格，自动开单取消', code: 'NO_PRICE' });
+      return;
+    }
+    // 止损/止盈方向校验：做多止损在下、目标在上；做空反之
+    const sideOk = side === 'long' ? (stop < entry && t1 > entry) : (stop > entry && t1 < entry);
+    if (!(stop > 0) || !(t1 > 0) || !sideOk) {
+      res.status(400).json({ ok: false, error: `计划数字方向校验未通过（入场 ${entry} / 止损 ${stop} / 止盈 ${t1}），自动开单取消`, code: 'BAD_PLAN' });
+      return;
+    }
+
+    const usdtDetail = acct.details.find((d) => d.ccy === 'USDT');
+    const availEq = num(usdtDetail?.avail) > 0 ? num(usdtDetail.avail) : acct.totalEq;
+    const marginWanted = (acct.totalEq * marginPct) / 100;
+    const margin = Math.max(0, Math.min(marginWanted, availEq));
+    const notional = margin * leverage;
+    const rawSz = notional / (entry * ctVal);
+    const szUnits = Math.floor(rawSz / lotSz) * lotSz;
+
+    if (szUnits < minSz) {
+      const minNotional = minSz * entry * ctVal;
+      res.json({
+        ok: false, skipped: true, reason: 'INSUFFICIENT_SIZE', instId, side, entry,
+        error: `权益不足以开出 ${instId} 最小仓位：1 张 ≈ ${minNotional.toFixed(2)} USDT 名义价值（每张面值 ${ctVal}），按 ${marginPct}% 保证金 ${leverage} 倍杠杆只够约 ${notional.toFixed(2)} USDT。可在设置里提高保证金比例或杠杆，或等胜率更高的低价合约。`,
+        totalEq: acct.totalEq, availEq
+      });
+      return;
+    }
+    // 复核：按实际张数需要的保证金是否真的够（例如 BTC 1 张名义价值远超预算时会在这里拦下）
+    const requiredMargin = (szUnits * entry * ctVal) / leverage;
+    if (requiredMargin > availEq) {
+      res.json({
+        ok: false, skipped: true, reason: 'INSUFFICIENT_MARGIN', instId, side, entry,
+        error: `按最小可下单张数 ${szUnits} 张计算，需要保证金约 ${requiredMargin.toFixed(2)} USDT（${leverage} 倍杠杆），但账户可用只有 ${availEq.toFixed(2)} USDT。名义价值太小的预算开不了这个合约，已自动跳过。`,
+        totalEq: acct.totalEq, availEq, requiredMargin: Number(requiredMargin.toFixed(2)), szUnits
+      });
+      return;
+    }
+    const szStr = fmtSz(szUnits, lotSz);
+
+    if (dryRun) {
+      res.json({
+        ok: true, dryRun: true, instId, side, entry, stop, t1, t2,
+        szUnits, szStr, lotSz, minSz, ctVal,
+        margin: Number(margin.toFixed(4)), notional: Number(notional.toFixed(2)), leverage, marginPct,
+        totalEq: acct.totalEq, availEq, demo: cfg.okx.demo,
+        tpTrigger: roundToTick(t1, inst.tickSz), slTrigger: roundToTick(stop, inst.tickSz)
+      });
+      return;
+    }
+
+    // 仓位模式：单向持仓（net_mode）不带 posSide；双向持仓（long_short_mode）必须带
+    let posMode = 'net_mode';
+    try {
+      const acctCfg = await okxPrivateGet('/api/v5/account/config', {}, cfg);
+      posMode = acctCfg?.[0]?.posMode || 'net_mode';
+    } catch { /* 读取失败按单向处理 */ }
+
+    try {
+      const levBody = { instId, lever: String(leverage) };
+      if (posMode === 'long_short_mode') levBody.posSide = side;
+      await okxPrivatePost('/api/v5/account/set-leverage', levBody, cfg);
+    } catch { /* 杠杆设置失败不阻断下单（可能已有仓位锁定杠杆） */ }
+
+    const place = async (tdMode) => {
+      const body = {
+        instId,
+        tdMode,
+        side: side === 'long' ? 'buy' : 'sell',
+        ordType: 'market',
+        sz: szStr,
+        attachAlgoOrds: [{
+          tpTriggerPx: roundToTick(t1, inst.tickSz),
+          tpOrdPx: '-1',
+          slTriggerPx: roundToTick(stop, inst.tickSz),
+          slOrdPx: '-1'
+        }]
+      };
+      if (posMode === 'long_short_mode') {
+        body.posSide = side;
+        body.attachAlgoOrds[0].posSide = side;
+      }
+      return okxPrivatePost('/api/v5/trade/order', body, cfg);
+    };
+
+    let orderRes;
+    try {
+      orderRes = await place('cross');
+    } catch (err) {
+      // 全仓模式不被该账户/合约支持时，退回逐仓再试一次
+      if (err instanceof OkxError && (err.message.includes('逐仓') || err.message.includes('全仓') || err.message.includes('tdMode'))) {
+        orderRes = await place('isolated');
+      } else {
+        throw err;
+      }
+    }
+    const first = Array.isArray(orderRes) ? orderRes[0] : orderRes;
+    if (!first || first.sCode !== '0') {
+      const msg = first?.sMsg || 'OKX 拒绝了下单请求';
+      res.json({ ok: false, error: `下单失败（代码 ${first?.sCode || '—'}）：${msg}`, code: 'ORDER_REJECTED', instId, side, sz: szStr });
+      return;
+    }
+    const ordId = first.ordId;
+
+    // 下单后查询一次成交情况（尽力而为）
+    let fill = { state: '', avgPx: 0, accFillSz: 0 };
+    try {
+      await new Promise((r) => setTimeout(r, 1100));
+      const q = await okxPrivateGet('/api/v5/trade/order', { instId, ordId }, cfg);
+      const o = Array.isArray(q) ? q[0] : q;
+      if (o) fill = { state: o.state || '', avgPx: num(o.avgPx), accFillSz: num(o.accFillSz) };
+    } catch { /* 查询失败不影响结果 */ }
+
+    res.json({
+      ok: true, instId, side, sz: szStr, szUnits, ctVal,
+      entry, stop, t1, t2, marginPct, leverage,
+      margin: Number(margin.toFixed(4)), notional: Number(notional.toFixed(2)),
+      ordId, fill, posMode, demo: cfg.okx.demo,
+      tpTrigger: roundToTick(t1, inst.tickSz), slTrigger: roundToTick(stop, inst.tickSz),
+      ts: Date.now()
+    });
+  } catch (err) {
+    const message = err instanceof OkxError ? err.message : `自动开单失败：${err?.message || '未知错误'}`;
+    res.status(err?.status && err.status >= 400 && err.status < 500 ? err.status : 502).json({ ok: false, error: message, code: err?.code || 'TRADE_ERROR' });
+  }
+}));
 
 // ---------------- 静态资源 ----------------
 
