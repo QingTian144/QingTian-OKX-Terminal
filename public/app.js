@@ -76,6 +76,7 @@ const LS_ALERTS = 'qingtian_alerts_v1';
 const LS_CUSTOM = 'qingtian_watch_v1';
 const LS_CHAT = 'qingtian_chat_v1';
 const LS_AUTOTRADE = 'qingtian_autotrade_v1';
+const LS_AUTOSCAN = 'qingtian_autoscan_v1';
 const INST_RE = /^[A-Z0-9]{2,16}-[A-Z0-9]{2,10}(?:-SWAP)?$/;
 
 const AI_PRESETS = [
@@ -400,6 +401,7 @@ const state = {
     voice: { listening: false, recog: null }
   },
   autoTrade: { enabled: true, running: false, lastSig: '', lastTs: 0 },
+  scanAuto: { enabled: true, timer: null, firing: false },
   guardian: { data: null, loadedAt: 0 },
   voice: {
     listening: false,
@@ -4117,6 +4119,47 @@ function syncAutoTradeUi() {
   if (span) span.textContent = state.autoTrade.enabled ? '自动开单·开' : '自动开单·关';
 }
 
+/* ==========================================================================
+   15 分钟自动扫描机器人：页面开着时连轴执行全市场扫描全套（含自动开单）
+   ========================================================================== */
+
+const AUTO_SCAN_INTERVAL = 15 * 60 * 1000;
+
+function loadAutoScanPref() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LS_AUTOSCAN) || '{}');
+    if (typeof raw.enabled === 'boolean') state.scanAuto.enabled = raw.enabled;
+  } catch { /* 默认开启 */ }
+}
+
+function saveAutoScanPref() {
+  try { localStorage.setItem(LS_AUTOSCAN, JSON.stringify({ enabled: state.scanAuto.enabled })); } catch { /* ignore */ }
+}
+
+function syncAutoScanUi() {
+  const btn = $('#btnAutoScan15');
+  if (!btn) return;
+  btn.classList.toggle('is-on', Boolean(state.scanAuto.enabled));
+  btn.setAttribute('aria-pressed', String(Boolean(state.scanAuto.enabled)));
+  const span = btn.querySelector('span');
+  if (span) span.textContent = state.scanAuto.enabled ? '15分自动·开' : '15分自动·关';
+}
+
+function scheduleAutoScan(delay = AUTO_SCAN_INTERVAL) {
+  clearTimeout(state.scanAuto.timer);
+  if (!state.scanAuto.enabled) return;
+  state.scanAuto.timer = setTimeout(fireAutoScan, delay);
+}
+
+function fireAutoScan() {
+  scheduleAutoScan(); // 先排下一轮，保证连轴执行
+  if (!state.scanAuto.enabled || !isAiReady()) return;
+  if (state.ai.streaming || state.chat.streaming) return; // 有任务在跑，本轮跳过
+  setPane('ai');
+  startAnalysis(SCAN_QUESTION, { mode: 'scan', source: 'auto' });
+  toast('15 分钟定时扫描启动：完成后按第一名计划自动开单（若自动开单为开）', 'info', 3800);
+}
+
 function atcFmt(x, d = 2) {
   const n = Number(x);
   return Number.isFinite(n) && n !== 0 ? n.toFixed(d) : '—';
@@ -5181,11 +5224,25 @@ function bindEvents() {
     syncAutoTradeUi();
     toast(
       state.autoTrade.enabled
-        ? `扫描自动开单已开启（实盘）：每次手动扫描完成后，自动把估计胜率最高的第一名按参考计划市价入场，止盈止损同步挂上。保证金 ${AUTO_TRADE_MARGIN_PCT}% 权益 × ${AUTO_TRADE_LEVERAGE} 倍杠杆`
+        ? `扫描自动开单已开启（实盘）：每次扫描完成后，自动把估计胜率最高的第一名按参考计划市价入场，止盈止损同步挂上。保证金 ${AUTO_TRADE_MARGIN_PCT}% 权益 × ${AUTO_TRADE_LEVERAGE} 倍杠杆`
         : '扫描自动开单已关闭，扫描只出报告不再下单',
       state.autoTrade.enabled ? 'warn' : 'info',
       5600
     );
+  });
+
+  // 15 分钟自动扫描机器人开关
+  $('#btnAutoScan15')?.addEventListener('click', () => {
+    state.scanAuto.enabled = !state.scanAuto.enabled;
+    saveAutoScanPref();
+    syncAutoScanUi();
+    if (state.scanAuto.enabled) {
+      scheduleAutoScan();
+      toast('15 分钟自动扫描已开启：页面开着时每 15 分钟自动跑一轮全套（扫描 → AI 精选 → 第一名自动开单）；持仓守护在服务端常驻不受影响', 'info', 5200);
+    } else {
+      clearTimeout(state.scanAuto.timer);
+      toast('15 分钟自动扫描已关闭（持仓守护仍在服务端运行）', 'info', 3200);
+    }
   });
 
   // 扫描结果前三名卡片：点击切换到该合约图表（保留扫描报告）
@@ -5544,6 +5601,9 @@ async function init() {
   loadPrefs();
   loadAutoTradePref();
   syncAutoTradeUi();
+  loadAutoScanPref();
+  syncAutoScanUi();
+  scheduleAutoScan();
   state.meta = getMeta(state.instId);
   syncWatchTabs();
   syncBarButtons();

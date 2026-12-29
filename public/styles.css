@@ -5312,3 +5312,15 @@ body:not(.ai-wide) .pane--ai.has-article .ai-quick { display: none; }
 .gc__flag b { color: #ffcab0; }
 .gc__flag--info b { color: #cfe6ff; }
 .gc__flag span { color: var(--muted, #9aa0ab); }
+
+/* ==================================================================
+   v20 15 分钟自动扫描开关
+   ================================================================== */
+
+.auto-scan-toggle { color: var(--text-2, #cfd3da); }
+.auto-scan-toggle:hover { color: #fff; }
+.auto-scan-toggle.is-on {
+  color: #7fe6ff;
+  border-color: rgba(127, 230, 255, 0.45);
+  background: rgba(127, 230, 255, 0.1);
+}
