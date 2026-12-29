@@ -74,16 +74,16 @@ npm start
 
 > 交易接口暴露在局域网内，请确保 Wi-Fi 环境可信；手机不在同一网络时可用 Tailscale 等组网方案后再访问。
 
-### 🌐 在任何网络访问（外网隧道 + 访问口令）
+### 🌐 在任何网络访问（外网隧道，默认关闭）
 
-人在外面、手机不在家 Wi-Fi 也能用：
+人在外面、手机不在家 Wi-Fi 时想访问，可开启外网隧道：
 
-1. 启动服务时若存在 `bin/cloudflared.exe`（[下载地址](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)，Windows 选 `cloudflared-windows-amd64.exe`），终端会自动建立一条加密外网隧道，并在控制台和**页面底部**打印 `https://xxxx.trycloudflare.com` 地址；
-2. 手机在任何网络（流量也行）用 Safari 打开该地址即可，**首次打开会要求输入访问口令**（配置在 `data/config.json` 的 `access.pin`，输入一次后记住）；
-3. 该口令保护所有行情与交易接口，未输入口令无法调用任何 API；
-4. 快速隧道地址在服务重启后会变化（以页面底部显示为准）；想要固定地址可用 ngrok 免费版（1 个静态域名）或 Cloudflare 命名隧道。
+1. 下载 [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)（Windows 选 `cloudflared-windows-amd64.exe`），放到项目 `bin/cloudflared.exe`；
+2. 在 `data/config.json` 的 `access` 段设置 `"tunnel": true`，重启服务；
+3. 终端会自动建立加密隧道，并在控制台和**页面底部**打印 `https://xxxx.trycloudflare.com` 地址，手机任何网络打开即可（重启后地址会变，以页面底部为准）；
+4. 建议开启隧道的同时在 `access` 段设置 `"pin": "六位数字"` 作为访问口令——设置后所有 API 都要求携带口令（前端首次打开会弹框输入一次）；不设置则不校验。
 
-> 未配置 `access.pin` 时接口不校验口令（兼容本机使用）；建议隧道开启时务必设置。
+> 局域网地址（同一 Wi-Fi）始终可用，无需隧道；交易接口暴露时请确保网络环境可信。
 
 ### 🛡 持仓守护机器人（自动跑路机制）
 

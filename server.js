@@ -776,6 +776,12 @@ function spawnTunnel() {
     console.log('  ➜ 外网隧道:   未找到 bin/cloudflared.exe，跳过（手机可用局域网地址访问）');
     return;
   }
+  // 外网隧道默认关闭：在 data/config.json 的 access 段设置 "tunnel": true 开启
+  const tunnelCfg = loadConfig()?.access;
+  if (!tunnelCfg?.tunnel) {
+    console.log('  ➜ 外网隧道:   关闭（如需外网访问，在 data/config.json 的 access 里加 "tunnel": true 并确保 bin/cloudflared.exe 存在）');
+    return;
+  }
   try {
     let buf = '';
     const proc = spawn(TUNNEL_BIN, [
