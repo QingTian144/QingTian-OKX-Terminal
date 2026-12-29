@@ -71,6 +71,11 @@ function appendLog(entry) {
   writeJson(LOG_FILE, arr);
 }
 
+// 供 server.js 的定时扫描等外部模块写守护日志
+export function appendGuardianLog(entry) {
+  appendLog(entry);
+}
+
 export function createGuardian({ fetchSnapshot, fetchAccountState, buildMessages, streamAI }) {
   let timer = null;
   let tickCount = 0;

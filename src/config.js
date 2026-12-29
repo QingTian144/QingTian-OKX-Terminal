@@ -36,9 +36,15 @@ function mergeConfig(raw) {
   const okx = src.okx && typeof src.okx === 'object' ? src.okx : {};
   const ai = src.ai && typeof src.ai === 'object' ? src.ai : {};
   const access = src.access && typeof src.access === 'object' ? src.access : {};
+  const autoTrade = src.autoTrade && typeof src.autoTrade === 'object' ? src.autoTrade : {};
   return {
     access: {
-      pin: typeof access.pin === 'string' ? access.pin : ''
+      pin: typeof access.pin === 'string' ? access.pin : '',
+      tunnel: access.tunnel === true
+    },
+    autoTrade: {
+      // 服务端定时自动扫描 + 自动开单总开关（默认开启）
+      enabled: autoTrade.enabled !== false
     },
     okx: {
       apiKey: typeof okx.apiKey === 'string' ? okx.apiKey : '',

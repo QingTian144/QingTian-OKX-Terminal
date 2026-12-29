@@ -4274,7 +4274,11 @@ function guardianCardHtml() {
   const posList = active.length
     ? `<div class="gc__list">${active.map((t) => `<div class="gc__pos"><b>${escapeHtml(t.instId)}</b><span>${t.side === 'long' ? '多' : '空'}单 · 入场 ${escapeHtml(String(t.entry))} · 计划止损 ${escapeHtml(String(t.stop))} · 盯到离场为止</span></div>`).join('')}</div>`
     : '<div class="gc__empty">当前没有机器人开出的仓位在跟踪（手动开的仓也在每轮检查范围内，有风险会在这里告警）</div>';
-  return `<div class="guardian-card"><div class="gc__head"><span class="gc__dot"></span>持仓守护运行中 · 每 75 秒盯一轮全部持仓 · 已盯 <b>${active.length}</b> 个自动仓位${g.lastResult?.aiChecked ? ` · 本轮 AI 复查 ${g.lastResult.aiChecked} 次` : ''}</div>${flagList}${posList}${logs ? `<div class="gc__logs"><div class="gc__logtitle">最近守护动作（评分反转 / 跌破止损 / 深亏反向 / AI 复查）</div>${logs}</div>` : ''}</div>`;
+  const as = g.autoScan;
+  const asTxt = as && as.enabled
+    ? ` · 服务端每 ${as.intervalMin} 分钟自动扫描（已跑 ${as.count || 0} 轮）`
+    : '';
+  return `<div class="guardian-card"><div class="gc__head"><span class="gc__dot"></span>持仓守护运行中 · 每 75 秒盯一轮全部持仓${asTxt} · 已盯 <b>${active.length}</b> 个自动仓位${g.lastResult?.aiChecked ? ` · 本轮 AI 复查 ${g.lastResult.aiChecked} 次` : ''}</div>${flagList}${posList}${logs ? `<div class="gc__logs"><div class="gc__logtitle">最近守护动作（定时开单 / 评分反转平仓 / 保护跳过 / AI 复查）</div>${logs}</div>` : ''}</div>`;
 }
 
 function appendGuardianCard() {
