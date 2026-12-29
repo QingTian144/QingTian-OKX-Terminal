@@ -1612,7 +1612,8 @@ app.get('/vendor/lightweight-charts.js', (req, res, next) => {
 
 app.use('/shared', express.static(SHARED_DIR, { etag: true, fallthrough: true, setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache') }));
 app.use(express.static(PUBLIC_DIR, { etag: true, setHeaders: (res, filePath) => {
-  if (filePath.endsWith('.html')) res.setHeader('Cache-Control', 'no-cache');
+  // 页面、脚本、样式、清单一律 no-cache：功能更新后浏览器立即拿到最新代码，无需手动强刷
+  if (/\.(html|js|css|json|webmanifest)$/i.test(filePath)) res.setHeader('Cache-Control', 'no-cache');
 } }));
 
 app.use('/api', (req, res) => {

@@ -189,23 +189,17 @@ export function createGuardian({ fetchSnapshot, fetchAccountState, buildMessages
         else if (uplRatio <= DEEP_LOSS_RATIO && ((t.side === 'long' && score < 0) || (t.side === 'short' && score > 0))) trigger = { reason: `浮亏 ${(uplRatio * 100).toFixed(1)}% 超过兜底线且评分反向（${score}）`, kind: 'DEEP_LOSS' };
 
         if (trigger) {
-          if (isBot) {
-            const r = await guardOne(botTrade, pos, cfg, account, trigger, null);
-            if (r.closed) summary.closed++;
-            else summary.errors++;
-          } else {
-            // 手动仓：评分反转属实质风险，升级告警（不代平，用户一键平仓）
-            appendLog({ level: 'warn', instId: pos.instId, action: 'MANUAL_RISK', side: t.side, reason: `手动仓${trigger.reason}`, detail: `评分 ${score}｜浮盈亏比例 ${(uplRatio * 100).toFixed(1)}%｜建议立即在账户页一键平仓` });
-            flagged.push({ instId: pos.instId, side: t.side, uplRatio, score, kind: trigger.kind, level: 'warn' });
-            summary.held++;
-          }
+          // 机器人仓与手动仓同规则：触发即市价平仓跑路
+          const r = await guardOne(botTrade || { instId: pos.instId, side: t.side }, pos, cfg, account, { ...trigger, reason: `${isBot ? '' : '手动仓'}${trigger.reason}` }, null);
+          if (r.closed) summary.closed++;
+          else summary.errors++;
           continue;
         }
         summary.held++;
 
-        // 手动仓深亏但方向未反转：提示关注（趋势未坏时不代平）
-        if (!isBot && uplRatio <= DEEP_LOSS_RATIO) {
-          appendLog({ level: 'info', instId: pos.instId, action: 'MANUAL_WATCH', side: t.side, reason: `手动仓浮盈亏比例 ${(uplRatio * 100).toFixed(1)}%（超过 -12% 兜底线），但评分 ${score} 与持仓方向一致，暂不触发`, detail: '趋势未坏；注意该仓当前没有自动止损，可在账户页减仓或补挂止损' });
+        // 深亏但方向未反转：告警提示（趋势未坏时不代平）
+        if (uplRatio <= DEEP_LOSS_RATIO) {
+          appendLog({ level: 'info', instId: pos.instId, action: isBot ? 'BOT_WATCH' : 'MANUAL_WATCH', side: t.side, reason: `浮盈亏比例 ${(uplRatio * 100).toFixed(1)}%（超过 -12% 兜底线），但评分 ${score} 与持仓方向一致，暂不触发`, detail: '趋势未坏，继续持有观察；注意浮亏正在扩大' });
           flagged.push({ instId: pos.instId, side: t.side, uplRatio, score, kind: 'DEEP_LOSS_WATCH', level: 'info' });
         }
 
