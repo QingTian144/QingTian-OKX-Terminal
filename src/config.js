@@ -44,7 +44,11 @@ function mergeConfig(raw) {
     },
     autoTrade: {
       // 服务端定时自动扫描 + 自动开单总开关（默认开启）
-      enabled: autoTrade.enabled !== false
+      enabled: autoTrade.enabled !== false,
+      // 白名单：非空数组时，定时扫描只在该列表内选第一名开单（如 BTC/ETH/SOL）；空数组 = 全市场
+      whitelist: Array.isArray(autoTrade.whitelist)
+        ? autoTrade.whitelist.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim().toUpperCase())
+        : []
     },
     okx: {
       apiKey: typeof okx.apiKey === 'string' ? okx.apiKey : '',

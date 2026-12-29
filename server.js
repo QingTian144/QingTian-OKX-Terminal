@@ -1692,9 +1692,14 @@ async function autoScanTick() {
     // 量化初筛（与手动扫描共用 45 秒缓存与匀速限流），候选按 |规则评分| 从高到低
     const scan = await scanSwapMarket({ bar: '1H', top: SCAN_POOL_DEFAULT, candidateLimit: SCAN_CANDIDATES });
     autoScanState.count++;
-    const first = scan.candidates[0];
+    // 白名单模式：只在大币（如 BTC/ETH/SOL）里挑第一名；空数组 = 全市场
+    const whitelist = Array.isArray(cfg.autoTrade?.whitelist) ? cfg.autoTrade.whitelist : [];
+    const pool = whitelist.length
+      ? scan.candidates.filter((c) => whitelist.includes(c.instId))
+      : scan.candidates;
+    const first = pool[0];
     if (!first) {
-      appendGuardianLog({ level: 'info', instId: '', action: 'AUTOSCAN_EMPTY', side: '', reason: `定时扫描第 ${autoScanState.count} 轮没有产出候选`, detail: '' });
+      appendGuardianLog({ level: 'info', instId: '', action: 'AUTOSCAN_EMPTY', side: '', reason: whitelist.length ? `定时扫描第 ${autoScanState.count} 轮：白名单 ${whitelist.join('/')} 内没有候选` : `定时扫描第 ${autoScanState.count} 轮没有产出候选`, detail: '' });
       return;
     }
     const side = first.score >= 0 ? 'long' : 'short';
