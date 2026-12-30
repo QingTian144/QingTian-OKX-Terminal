@@ -4316,7 +4316,9 @@ async function refreshTunnelAndGuardian() {
       const chip = $('#guardianChip');
       if (chip) {
         chip.hidden = false;
-        chip.textContent = `🛡 守护·${g.activeCount || 0}仓`;
+        chip.textContent = g.autoScan && g.autoScan.enabled === false
+          ? '🛡 守护·暂停'
+          : `🛡 守护·${g.activeCount || 0}仓`;
         chip.onclick = (e) => {
           e.preventDefault();
           setPane('account');
@@ -4324,6 +4326,13 @@ async function refreshTunnelAndGuardian() {
           if (pane) pane.querySelector('.guardian-card')?.remove();
           pane?.insertAdjacentHTML('afterbegin', guardianCardHtml());
         };
+      }
+      // 服务端暂停自动操作时，同步停掉页面里的 15 分钟定时扫描
+      if (g.autoScan && g.autoScan.enabled === false && state.scanAuto.enabled) {
+        state.scanAuto.enabled = false;
+        saveAutoScanPref();
+        syncAutoScanUi();
+        clearTimeout(state.scanAuto.timer);
       }
       appendGuardianCard();
     }

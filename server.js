@@ -1588,6 +1588,11 @@ app.post('/api/trade/close', asyncRoute(async (req, res) => {
 
 app.post('/api/trade/auto', asyncRoute(async (req, res) => {
   const cfg = loadConfig();
+  // 用户要求暂停自动操作时（config autoTrade.enabled=false），拒绝一切自动开单（dryRun 干跑不涉及真金，放行）
+  if (cfg.autoTrade?.enabled === false && !req.body?.dryRun) {
+    res.status(403).json({ ok: false, error: '自动开单已暂停（config autoTrade.enabled=false），如需恢复改为 true 并重启服务', code: 'AUTO_TRADE_PAUSED' });
+    return;
+  }
   if (!isOkxConfigured(cfg)) {
     res.status(400).json({ ok: false, error: '尚未配置 OKX API 密钥，无法自动开单', code: 'OKX_NOT_CONFIGURED' });
     return;
@@ -1775,11 +1780,13 @@ server.listen(PORT, HOST, () => {
   console.log(`  ➜ 配置文件:   ${publicConfig().configPath}`);
   console.log('');
   warmUpstream();
-  guardian.start();
-  spawnTunnel();
-  // 服务端 15 分钟自动扫描机器人：启动 45 秒先跑一轮，之后每 15 分钟一轮（config autoTrade.enabled=false 可关）
+  // 守护与定时扫描都受 config autoTrade.enabled 控制：false 时全部暂停（用户手动操作模式）
   if (loadConfig().autoTrade?.enabled !== false) {
+    guardian.start();
+    spawnTunnel();
     setTimeout(autoScanTick, 45 * 1000);
+  } else {
+    console.log('  ➜ 自动操作:   已暂停（守护 / 定时扫描 / 自动开单全部停止，可在 config autoTrade.enabled 改回 true 恢复）');
   }
   autoScanTimer = setInterval(autoScanTick, AUTO_SCAN_INTERVAL);
   const timer = setInterval(warmUpstream, 90000);
