@@ -1388,7 +1388,16 @@ function fmtSz(sz, lotSz) {
 
 // 自动开单核心：手动扫描（前端触发）与服务端定时扫描共用
 // 返回 { ok:true, ... } 或 { ok:false, skipped?, reason?, error? }
-async function executeAutoOrder(cfg, { instId, side, entry, stop, t1, t2 = 0, marginPct = 5, leverage = 5, dryRun = false, source = 'manual' }) {
+// 互斥锁：前端定时扫描与服务端 15 分钟轮可能同时触发，串行化避免并发双开同一合约
+let autoOrderChain = Promise.resolve();
+
+function executeAutoOrder(cfg, params) {
+  const run = autoOrderChain.then(() => doExecuteAutoOrder(cfg, params));
+  autoOrderChain = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+async function doExecuteAutoOrder(cfg, { instId, side, entry, stop, t1, t2 = 0, marginPct = 5, leverage = 5, dryRun = false, source = 'manual' }) {
   if (!isSwapInst(instId)) {
     return { ok: false, error: '自动开单只支持永续合约（-SWAP）', code: 'NOT_SWAP' };
   }
