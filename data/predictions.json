@@ -82,5 +82,19 @@
     "atr": 0.0008,
     "model": "glm-4.7-flash",
     "source": "user"
+  },
+  {
+    "id": "P-1798779234415-6lwo",
+    "ts": 1798779234415,
+    "status": "open",
+    "instId": "UP-USDT-SWAP",
+    "bar": "1H",
+    "dir": "观望",
+    "conf": 45,
+    "risk": "中",
+    "price": 0.02275,
+    "atr": 0.0008,
+    "model": "glm-4.7-flash",
+    "source": "user"
   }
 ]

@@ -3241,6 +3241,13 @@ async function startAnalysis(question = DEFAULT_QUESTION, opts = {}) {
     statusText: ''
   });
   const isScan = mode === 'scan';
+  // 全市场扫描报告信息量大：自动进入宽屏报告模式，避免在窄栏里往下滑看不全
+  if (isScan && !state.aiWide) {
+    state.aiWide = true;
+    persistUi();
+    applyAiWide();
+    toast('已进入宽屏报告模式：领奖台与完整报告一目了然，看完可点右上角收起', 'info', 4200);
+  }
   const history = isScan ? [] : state.ai.history.slice(-8);
   buildAiArticleShell(q, state.analytics?.summary, mode);
   updateAiStreamingUi();

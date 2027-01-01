@@ -603,37 +603,58 @@ function fallbackModels(cfg) {
 
 async function streamAIOnce({ cfg, messages, signal, onDelta, onReasoning, onStatus }) {
   ensureConfig(cfg);
-  const endpoint = resolveChatEndpoint(cfg.ai.baseUrl);
   const primary = cfg.ai.model;
   const isZhipu = /bigmodel\.cn/i.test(cfg.ai.baseUrl || '');
-  // 深度思考路由：智谱免费通道里 glm-4.7-flash 的推理不稳定（经常 1305 限流，或推理失控写两万多字、180 秒都出不了正文），
-  // 所以深度思考固定优先用推理稳定的 glm-4.5-flash，并把它从深度链路的兜底里排除
   const deepRoute = Boolean(cfg.ai.thinking) && isZhipu;
   const deepPreferred = deepRoute && /^glm-4\.7/i.test(primary);
-  let allModels;
+  // 供应商槽：主配置 → 同厂备用模型 → 跨供应商备用（config.ai.fallbacks）
+  const providers = [{ baseUrl: cfg.ai.baseUrl, apiKey: cfg.ai.apiKey, model: primary }];
+  const pKey = (p) => `${String(p.baseUrl || '').replace(/\/+$/, '')}|${p.model}`;
   if (deepRoute) {
     const pref = deepPreferred ? 'glm-4.5-flash' : primary;
-    const extra = [...fallbackModels(cfg), 'glm-4-flash-250414'].filter((m) => !/^glm-4\.7/i.test(m));
-    allModels = [...new Set([pref, ...extra])].filter((m) => !/^glm-4\.7/i.test(m));
-    if (!allModels.length) allModels = ['glm-4.5-flash'];
+    const extra = [...fallbackModels(cfg), 'glm-4-flash-250414'].filter((m) => !/^glm-4\.7/i.test(m) && m !== primary);
+    const seen = new Set([primary]);
+    for (const m of extra) {
+      if (seen.has(m)) continue;
+      seen.add(m);
+      providers.push({ baseUrl: cfg.ai.baseUrl, apiKey: cfg.ai.apiKey, model: m });
+    }
   } else {
-    allModels = [primary, ...fallbackModels(cfg)];
+    for (const m of fallbackModels(cfg)) {
+      if (m === primary) continue;
+      providers.push({ baseUrl: cfg.ai.baseUrl, apiKey: cfg.ai.apiKey, model: m });
+    }
   }
-  // 冷却中的模型排到最后：优先直接用健康模型，否则每次都要白撞一次 429
-  const readyModels = allModels.filter((m) => cooldownLeft(m) === 0);
-  const coolingModels = allModels.filter((m) => cooldownLeft(m) > 0);
-  const models = readyModels.length ? [...readyModels, ...coolingModels] : allModels;
+  for (const fb of Array.isArray(cfg.ai.fallbacks) ? cfg.ai.fallbacks : []) {
+    if (!fb || !fb.baseUrl || !fb.apiKey || !fb.model) continue;
+    const slot = { baseUrl: String(fb.baseUrl).trim(), apiKey: String(fb.apiKey).trim(), model: String(fb.model).trim() };
+    if (providers.some((p) => pKey(p) === pKey(slot))) continue;
+    providers.push(slot);
+  }
+  // 深度思考且主模型是 glm-4.7：把推理更稳的 glm-4.5-flash 槽挪到最前
+  if (deepRoute && deepPreferred) {
+    const i45 = providers.findIndex((p) => /^glm-4\.5/i.test(p.model) && /bigmodel\.cn/i.test(p.baseUrl));
+    if (i45 > 0) {
+      const [s45] = providers.splice(i45, 1);
+      providers.unshift(s45);
+    }
+  }
+  // 冷却中的槽排到最后：优先直接用健康模型，否则每次都要白撞一次 429
+  const ready = providers.filter((p) => cooldownLeft(pKey(p)) === 0);
+  const cooling = providers.filter((p) => cooldownLeft(pKey(p)) > 0);
+  const slots = ready.length ? [...ready, ...cooling] : providers;
   const MAX_ATTEMPTS = 3;
   let mIdx = 0;
-  let model = models[0];
-  const startedOnFallback = model !== primary;
+  let slot = slots[mIdx];
+  let model = slot.model;
+  const startedOnFallback = mIdx > 0 || slot.model !== primary || slot.baseUrl !== cfg.ai.baseUrl;
   const thinkingNote = (name) => (cfg.ai.thinking && !modelSupportsThinking(cfg, name) ? '（该模型不支持深度思考，将改为快速回答）' : '');
-  let payload = buildPayload({ ...cfg, ai: { ...cfg.ai, model } }, messages, true);
+  let payload = buildPayload({ ...cfg, ai: { ...cfg.ai, baseUrl: slot.baseUrl, apiKey: slot.apiKey, model: slot.model } }, messages, true);
   let attempt = 0;
   let res = null;
   let lastDetail = '';
   const rateRetried = new Set();
-  if (models.length > 1) onStatus?.({ type: 'primary', model, fallbacks: models.slice(1) });
+  if (slots.length > 1) onStatus?.({ type: 'primary', model, fallbacks: slots.slice(1).map((p) => p.model) });
   if (startedOnFallback) {
     onStatus?.({
       type: 'fallback',
@@ -647,6 +668,7 @@ async function streamAIOnce({ cfg, messages, signal, onDelta, onReasoning, onSta
   for (;;) {
     if (signal?.aborted) return { aborted: true };
     attempt += 1;
+    const endpoint = resolveChatEndpoint(slot.baseUrl);
     const timeout = AbortSignal.timeout(cfg.ai.thinking && modelSupportsThinking(cfg, model) ? 180000 : 90000);
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     try {
@@ -654,7 +676,7 @@ async function streamAIOnce({ cfg, messages, signal, onDelta, onReasoning, onSta
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${cfg.ai.apiKey}`,
+          Authorization: `Bearer ${slot.apiKey}`,
           Accept: 'text/event-stream, application/json',
           'User-Agent': 'qingtian-terminal/1.0'
         },
@@ -682,19 +704,31 @@ async function streamAIOnce({ cfg, messages, signal, onDelta, onReasoning, onSta
       throw new AIError(`无法连接 AI 服务（${endpoint}），请检查 Base URL、网络或代理`, { status: 502, code: 'AI_NETWORK' });
     }
     if (res.ok) {
-      clearModelCooldown(model);
+      clearModelCooldown(pKey(slot));
       break;
     }
     lastDetail = await readErrorBody(res);
     const status = res.status;
-    if (!RETRY_STATUS.has(status)) throw mapHttpError(status, lastDetail);
     const ckind = cooldownKind(status, lastDetail);
-    if (status === 429) coolModel(model, ckind);
+    if (status === 429) coolModel(pKey(slot), ckind);
+
+    // 非重试类错误（密钥无效 / 模型不存在 / 余额不足）：当前槽报废，切下一个供应商槽
+    if (!RETRY_STATUS.has(status) && mIdx < slots.length - 1) {
+      const from = `${slot.model}@${String(slot.baseUrl).replace(/^https?:\/\//, '').split('/')[0]}`;
+      mIdx += 1;
+      slot = slots[mIdx];
+      model = slot.model;
+      payload = buildPayload({ ...cfg, ai: { ...cfg.ai, baseUrl: slot.baseUrl, apiKey: slot.apiKey, model: slot.model } }, messages, true);
+      attempt = 0;
+      onStatus?.({ type: 'fallback', model, from, reason: `${from} 不可用（${status}：${lastDetail.slice(0, 60)}），已切换下一供应商 ${model}` });
+      continue;
+    }
+    if (!RETRY_STATUS.has(status)) throw mapHttpError(status, lastDetail);
 
     // 主力模型限流/过载多为瞬时（免费通道高峰期）：先等冷却在同一个模型上重试一次，仍失败才降级到低阶模型
-    if ((status === 429 || status === 503) && (ckind === 'rate' || ckind === 'overload' || ckind === 'server') && !rateRetried.has(model)) {
-      rateRetried.add(model);
-      const wait = Math.min(12000, Math.max(cooldownLeft(model), 8000));
+    if ((status === 429 || status === 503) && (ckind === 'rate' || ckind === 'overload' || ckind === 'server') && !rateRetried.has(pKey(slot))) {
+      rateRetried.add(pKey(slot));
+      const wait = Math.min(12000, Math.max(cooldownLeft(pKey(slot)), 8000));
       onStatus?.({
         type: 'retry',
         attempt,
@@ -706,15 +740,16 @@ async function streamAIOnce({ cfg, messages, signal, onDelta, onReasoning, onSta
       continue;
     }
 
-    // 重试后仍限流/服务异常：切换同厂商备用模型
-    if ((status === 429 || status === 502 || status === 503) && mIdx < models.length - 1) {
-      const from = model;
+    // 重试后仍限流/服务异常：切换下一个供应商槽
+    if ((status === 429 || status === 502 || status === 503) && mIdx < slots.length - 1) {
+      const from = `${model}@${String(slot.baseUrl).replace(/^https?:\/\//, '').split('/')[0]}`;
       mIdx += 1;
-      model = models[mIdx];
-      payload = buildPayload({ ...cfg, ai: { ...cfg.ai, model } }, messages, true);
+      slot = slots[mIdx];
+      model = slot.model;
+      payload = buildPayload({ ...cfg, ai: { ...cfg.ai, baseUrl: slot.baseUrl, apiKey: slot.apiKey, model: slot.model } }, messages, true);
       attempt = 0;
       const why = ckind === 'quota' ? '余额不足/资源包不足' : status === 502 || status === 503 ? `服务异常（${status}）` : '限流（已等待重试仍未成功）';
-      onStatus?.({ type: 'fallback', model, from, reason: `${from} ${why}，已自动切换备用模型 ${model}${thinkingNote(model)}` });
+      onStatus?.({ type: 'fallback', model, from, reason: `${from} ${why}，已自动切换备用 ${model}${thinkingNote(model)}` });
       continue;
     }
 
@@ -734,7 +769,7 @@ async function streamAIOnce({ cfg, messages, signal, onDelta, onReasoning, onSta
     }
     if (status === 429) {
       if (ckind === 'quota') throw mapHttpError(429, lastDetail);
-      const tried = models.slice(0, mIdx + 1).join(' / ');
+      const tried = slots.slice(0, mIdx + 1).map((p) => `${p.model}@${String(p.baseUrl).replace(/^https?:\/\//, '').split('/')[0]}`).join(' / ');
       throw new AIError(`AI 模型限流严重（429），已尝试 ${tried} 并重试仍未成功，请等 1 分钟左右再试，或在设置里换一个模型`, { status: 502, code: 'AI_RATE_LIMIT' });
     }
     throw mapHttpError(status, lastDetail);

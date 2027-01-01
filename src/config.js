@@ -61,7 +61,14 @@ function mergeConfig(raw) {
       apiKey: typeof ai.apiKey === 'string' ? ai.apiKey : '',
       model: typeof ai.model === 'string' && ai.model.trim() ? ai.model.trim() : DEFAULT_CONFIG.ai.model,
       temperature: Number.isFinite(Number(ai.temperature)) ? Math.max(0, Math.min(1.5, Number(ai.temperature))) : DEFAULT_CONFIG.ai.temperature,
-      thinking: Boolean(ai.thinking)
+      thinking: Boolean(ai.thinking),
+      // 跨供应商备用槽：[{ baseUrl, apiKey, model }]，主模型限流/不可用时按顺序切换
+      fallbacks: Array.isArray(ai.fallbacks)
+        ? ai.fallbacks
+            .filter((f) => f && typeof f === 'object' && typeof f.baseUrl === 'string' && typeof f.apiKey === 'string' && typeof f.model === 'string')
+            .map((f) => ({ baseUrl: f.baseUrl.trim().replace(/\/+$/, ''), apiKey: f.apiKey.trim(), model: f.model.trim() }))
+            .filter((f) => f.baseUrl && f.apiKey && f.model)
+        : []
     }
   };
 }
