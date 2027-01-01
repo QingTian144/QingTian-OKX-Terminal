@@ -69,7 +69,7 @@ const BAR_META = {
 const TAB_ORDER = ['swap', 'stocks', 'crypto', 'custom'];
 const PANE_ORDER = ['ai', 'book', 'quant', 'account'];
 const INDICATORS = ['macd', 'rsi', 'kdj', 'atr'];
-const DEFAULT_QUESTION = '请对当前标的做一次完整分析：明确告诉我现在建议做多还是做空（还是观望），给出入场区间、止损与目标位，并列出关键价位和情景计划。';
+const DEFAULT_QUESTION = '实时研判当前标的：第一行先给【方向】做多/做空/观望、【置信度】、【风险】低/中/高；然后直接列出——上方目标（涨到哪里会受阻）、下方目标（跌到哪里有支撑）、震荡区间、做多还是做空的操作建议（入场/止损/目标）、失效条件。简短直接给数字，别写长篇大论。';
 const SCAN_QUESTION = '全市场永续扫描：扫描全部 USDT 永续合约，从候选池里选出估计胜率最高的前三个机会（做多或做空不限）';
 const LS_UI = 'qingtian_ui_v2';
 const LS_ALERTS = 'qingtian_alerts_v1';
@@ -2466,6 +2466,18 @@ async function setAsset(instId, opts = {}) {
   subscribeWS();
   await loadSnapshot({ fit: true });
   updateTabActiveRow();
+  // 切换标的即析：60 秒节流，自动触发一次快速分析（不深度思考），用户无需手点
+  if (!opts.keepAi && isAiReady() && !state.ai.streaming) {
+    const now = Date.now();
+    if (now - (state.ai.autoAnalyzeAt || 0) > 60 * 1000) {
+      state.ai.autoAnalyzeAt = now;
+      setTimeout(() => {
+        if (state.instId === id && !state.ai.streaming && !state.chat.streaming) {
+          startAnalysis(DEFAULT_QUESTION, { source: 'auto', forceQuick: true });
+        }
+      }, 700);
+    }
+  }
 }
 
 async function setBar(bar) {
@@ -2868,6 +2880,7 @@ function parseAiVerdict(text) {
   const head = String(text || '').slice(0, 700);
   let dir = null;
   let conf = null;
+  let risk = null;
   const m = head.match(/【方向】\s*[:：]?\s*(做多|做空|观望)/);
   if (m) dir = m[1];
   if (!dir) {
@@ -2876,8 +2889,10 @@ function parseAiVerdict(text) {
   }
   const c = head.match(/【置信度】\s*[:：]?\s*(\d{1,3})\s*%?/);
   if (c) conf = Math.max(0, Math.min(100, Number(c[1])));
+  const rk = head.match(/【风险】\s*[:：]?\s*(低|中|高)/);
+  if (rk) risk = rk[1];
   if (!dir) return null;
-  return { dir, conf, tone: dir === '做多' ? 'long' : dir === '做空' ? 'short' : 'wait' };
+  return { dir, conf, risk, tone: dir === '做多' ? 'long' : dir === '做空' ? 'short' : 'wait' };
 }
 
 function ruleVerdict(sum) {
@@ -2993,10 +3008,12 @@ function renderAiVerdict() {
   let aiHtml;
   if (aiV) {
     const diff = rv && rv.dir !== '观望' && aiV.dir !== '观望' && rv.dir !== aiV.dir;
+    const riskCls = aiV.risk === '高' ? 'risk-high' : aiV.risk === '中' ? 'risk-mid' : aiV.risk === '低' ? 'risk-low' : '';
+    const riskTxt = aiV.risk ? ` · <span class="vcard__risk ${riskCls}">风险${aiV.risk}</span>` : '';
     aiHtml = `<div class="vcard vcard--${aiV.tone}">
         <span class="vcard__label">AI 分析 <small>${escapeHtml(state.ai.model || state.settings.ai.model || '')}</small></span>
         <b class="vcard__dir">${aiV.dir}</b>
-        <span class="vcard__sub">${aiV.conf != null ? `置信度 ${aiV.conf}%` : '已给出方向'}${diff ? ' · 与规则相反' : ''}</span>
+        <span class="vcard__sub">${aiV.conf != null ? `置信度 ${aiV.conf}%` : '已给出方向'}${riskTxt}${diff ? ' · 与规则相反' : ''}</span>
       </div>`;
   } else if (state.ai.streaming) {
     aiHtml = `<div class="vcard vcard--wait"><span class="vcard__label">AI 分析</span><b class="vcard__dir vcard__dir--wait">…</b><span class="vcard__sub">${escapeHtml(state.ai.statusText || '正在分析，方向生成后立刻显示')}</span></div>`;
@@ -3181,7 +3198,7 @@ async function startAnalysis(question = DEFAULT_QUESTION, opts = {}) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(isScan
         ? { bar: state.bar, question: q }
-        : { instId: state.instId, bar: state.bar, question: q, history }),
+        : { instId: state.instId, bar: state.bar, question: q, history, thinking: opts.forceQuick === true ? false : undefined }),
       signal: controller.signal
     });
     if (runId !== state.ai.runId) return;
@@ -3344,10 +3361,6 @@ async function startAnalysis(question = DEFAULT_QUESTION, opts = {}) {
       }
       if (state.ai.content.trim()) {
         finalizeAiArticle();
-        // 扫描完成后：自动把第一名（估计胜率最高）按参考计划真实入场（开关控制）
-        if (state.ai.mode === 'scan' && !state.ai.error && !state.ai.stopped) {
-          setTimeout(runAutoTradeForScan, 800);
-        }
       } else if (state.ai.error) {
         showAiErrorState(state.ai.error);
       } else {

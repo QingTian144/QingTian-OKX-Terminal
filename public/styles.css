@@ -5324,3 +5324,15 @@ body:not(.ai-wide) .pane--ai.has-article .ai-quick { display: none; }
   border-color: rgba(127, 230, 255, 0.45);
   background: rgba(127, 230, 255, 0.1);
 }
+
+/* ==================================================================
+   v23 风险徽章（AI 结论卡）+ 切换即析
+   ================================================================== */
+
+.vcard__risk {
+  display: inline-block; padding: 0 6px; border-radius: 99px;
+  font-size: 10px; line-height: 16px; font-weight: 600; vertical-align: 1px;
+}
+.vcard__risk.risk-high { color: #ff9d9d; border: 1px solid rgba(255, 122, 122, 0.45); background: rgba(255, 122, 122, 0.1); }
+.vcard__risk.risk-mid { color: #ffd76a; border: 1px solid rgba(255, 215, 106, 0.45); background: rgba(255, 215, 106, 0.1); }
+.vcard__risk.risk-low { color: #7fe6b1; border: 1px solid rgba(127, 230, 177, 0.45); background: rgba(127, 230, 177, 0.1); }

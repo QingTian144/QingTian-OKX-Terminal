@@ -61,7 +61,7 @@ import {
   testAIConnection
 } from './src/ai.js';
 import { attachMarketRelay, ALLOWED_BARS } from './src/ws-relay.js';
-import { createGuardian, appendAutoTrade, appendGuardianLog } from './src/guardian.js';
+import { createGuardian, appendAutoTrade, appendGuardianLog, readAutoTrades } from './src/guardian.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -355,14 +355,15 @@ function refPlanFor(c, side) {
   const long = side === 'long';
   const ns = c.supports?.[0]?.price ? Number(c.supports[0].price) : null;
   const nr = c.resistances?.[0]?.price ? Number(c.resistances[0].price) : null;
+  // 止损加宽到 1.45×ATR：山寨币噪声大，1.1×ATR 极易被插针扫掉；目标同步加远维持盈亏比
   if (long) {
-    let stop = price - 1.1 * atr;
-    if (ns && price - ns > 0.35 * atr && price - ns < 1.1 * atr) stop = ns - 0.15 * atr;
-    const risk = Math.max(price - stop, 0.8 * atr);
+    let stop = price - 1.45 * atr;
+    if (ns && price - ns > 0.35 * atr && price - ns < 1.45 * atr) stop = ns - 0.2 * atr;
+    const risk = Math.max(price - stop, 1.0 * atr);
     stop = price - risk;
-    let t1 = price + 1.8 * risk;
-    if (nr && nr > price + 1.5 * risk && nr <= price + 3.5 * risk) t1 = nr;
-    const t2 = Math.max(price + 2.8 * risk, nr && nr > t1 ? nr : 0);
+    let t1 = price + 2.0 * risk;
+    if (nr && nr > price + 1.6 * risk && nr <= price + 3.8 * risk) t1 = nr;
+    const t2 = Math.max(price + 3.2 * risk, nr && nr > t1 ? nr : 0);
     return {
       side: '做多',
       stop,
@@ -374,13 +375,13 @@ function refPlanFor(c, side) {
       rr2: (t2 - price) / risk
     };
   }
-  let stop = price + 1.1 * atr;
-  if (nr && nr - price > 0.35 * atr && nr - price < 1.1 * atr) stop = nr + 0.15 * atr;
-  const risk = Math.max(stop - price, 0.8 * atr);
+  let stop = price + 1.45 * atr;
+  if (nr && nr - price > 0.35 * atr && nr - price < 1.45 * atr) stop = nr + 0.2 * atr;
+  const risk = Math.max(stop - price, 1.0 * atr);
   stop = price + risk;
-  let t1 = price - 1.8 * risk;
-  if (ns && ns < price - 1.5 * risk && ns >= price - 3.5 * risk) t1 = ns;
-  let t2 = price - 2.8 * risk;
+  let t1 = price - 2.0 * risk;
+  if (ns && ns < price - 1.6 * risk && ns >= price - 3.8 * risk) t1 = ns;
+  let t2 = price - 3.2 * risk;
   if (ns && ns < t1) t2 = Math.min(t2, ns);
   return {
     side: '做空',
@@ -1703,6 +1704,14 @@ async function autoScanTick() {
   }
   autoScanState.busy = true;
   try {
+    // 全局冷却：任何自动开单后 30 分钟内不再开新单，降低频率磨损
+    const tradesNow = readAutoTrades();
+    const lastAnyTs = tradesNow.map((t) => t.ts).sort((a, b) => b - a)[0] || 0;
+    if (lastAnyTs && Date.now() - lastAnyTs < 30 * 60 * 1000) {
+      autoScanState.lastResult = { note: `距上一笔自动开单不足 30 分钟（冷却中）` };
+      appendGuardianLog({ level: 'info', instId: '', action: 'AUTOSCAN_COOLDOWN', side: '', reason: '冷却中：距上一笔自动开单不足 30 分钟，本轮不开新单', detail: '' });
+      return;
+    }
     // 量化初筛（与手动扫描共用 45 秒缓存与匀速限流），候选按 |规则评分| 从高到低
     const scan = await scanSwapMarket({ bar: '1H', top: SCAN_POOL_DEFAULT, candidateLimit: SCAN_CANDIDATES });
     autoScanState.count++;
@@ -1711,38 +1720,65 @@ async function autoScanTick() {
     const pool = whitelist.length
       ? scan.candidates.filter((c) => whitelist.includes(c.instId))
       : scan.candidates;
-    const first = pool[0];
-    if (!first) {
+    if (!pool.length) {
       appendGuardianLog({ level: 'info', instId: '', action: 'AUTOSCAN_EMPTY', side: '', reason: whitelist.length ? `定时扫描第 ${autoScanState.count} 轮：白名单 ${whitelist.join('/')} 内没有候选` : `定时扫描第 ${autoScanState.count} 轮没有产出候选`, detail: '' });
       return;
     }
-    const side = first.score >= 0 ? 'long' : 'short';
-    const plan = side === 'long' ? first.planLong : first.planShort;
-    if (!plan) {
-      appendGuardianLog({ level: 'info', instId: first.instId, action: 'AUTOSCAN_SKIP', side, reason: `第一名 ${first.instId} 缺少参考计划，本轮跳过`, detail: '' });
+    // 五重质量过滤：依次检查前 6 个候选，取第一个全部通过的；被淘汰的写明原因
+    const rejected = [];
+    for (const c of pool.slice(0, 6)) {
+      const side = c.score >= 0 ? 'long' : 'short';
+      const dirTxt = side === 'long' ? '做多' : '做空';
+      const conf = c.confidence || 0;
+      // ① 门槛：评分强度 ≥35、置信度 ≥60（原 55 太松）
+      if (Math.abs(c.score) < 35) { rejected.push(`${c.instId} |评分|${Math.abs(c.score)}<35`); continue; }
+      if (conf < 60) { rejected.push(`${c.instId} 置信度${conf}<60`); continue; }
+      // ② 追高/追低过滤：24h 已经涨/跌超过 12% 的不再顺方向上车（趋势末端风险）
+      const chg = c.chg24h || 0;
+      if (side === 'long' && chg > 12) { rejected.push(`${c.instId} 24h已涨${chg.toFixed(1)}%，追多风险`); continue; }
+      if (side === 'short' && chg < -12) { rejected.push(`${c.instId} 24h已跌${Math.abs(chg).toFixed(1)}%，追空风险`); continue; }
+      // ③ 资金费率拥挤过滤：费率极端说明方向已过度拥挤，反向插针概率高
+      if (c.fundingAvailable) {
+        const fr = Number(c.fundingRate) || 0;
+        if (side === 'long' && fr > 0.0005) { rejected.push(`${c.instId} 费率${(fr * 100).toFixed(3)}% 多头拥挤`); continue; }
+        if (side === 'short' && fr < -0.0005) { rejected.push(`${c.instId} 费率${(fr * 100).toFixed(3)}% 空头拥挤`); continue; }
+      }
+      // ④ 4H 多周期共振：1H 信号必须有 4H 同向趋势背书，过滤逆大势的假信号
+      let score4h = null;
+      try {
+        const s4 = await fetchSnapshot(c.instId, '4H', 120);
+        score4h = s4.analytics?.summary?.score || 0;
+      } catch { score4h = null; }
+      if (score4h !== null && ((side === 'long' && score4h < 20) || (side === 'short' && score4h > -20))) {
+        rejected.push(`${c.instId} 4H评分${score4h} 不同向`);
+        continue;
+      }
+      // ⑤ 参考计划
+      const plan = side === 'long' ? c.planLong : c.planShort;
+      if (!plan) { rejected.push(`${c.instId} 无参考计划`); continue; }
+
+      // 通过全部过滤 → 开单
+      const r = await executeAutoOrder(cfg, {
+        instId: c.instId,
+        side,
+        entry: c.price,
+        stop: plan.stop,
+        t1: plan.t1,
+        t2: plan.t2 || 0,
+        marginPct: 5,
+        leverage: 5,
+        source: 'auto-scan'
+      });
+      if (r.ok && !r.dryRun) {
+        appendGuardianLog({ level: 'warn', instId: c.instId, action: 'AUTO_OPEN', side, reason: `定时扫描第 ${autoScanState.count} 轮：${dirTxt}（1H 评分 ${c.score > 0 ? '+' : ''}${c.score}/置信度 ${conf}，4H 评分 ${score4h}）自动开单 ${r.sz} 张`, detail: `入场 ${r.entry}｜止损 ${r.slTrigger}（${plan.stopAtr.toFixed(2)}×ATR）｜止盈 ${r.tpTrigger}｜保证金 ${r.margin} USDT × ${r.leverage} 倍｜订单 ${r.ordId}` });
+      } else {
+        appendGuardianLog({ level: 'info', instId: c.instId, action: r.skipped ? 'AUTOSCAN_SKIP' : 'AUTOSCAN_FAIL', side, reason: `定时扫描第 ${autoScanState.count} 轮：${c.instId} 通过过滤但 ${r.skipped ? '按保护规则跳过' : '开单失败'}`, detail: String(r.error || '') });
+      }
+      autoScanState.lastResult = r;
       return;
     }
-    if ((first.confidence || 0) < 55) {
-      appendGuardianLog({ level: 'info', instId: first.instId, action: 'AUTOSCAN_SKIP', side, reason: `定时扫描第 ${autoScanState.count} 轮：第一名 ${first.instId} 置信度 ${first.confidence}% 低于 55 门槛，不开单`, detail: '' });
-      return;
-    }
-    const r = await executeAutoOrder(cfg, {
-      instId: first.instId,
-      side,
-      entry: first.price,
-      stop: plan.stop,
-      t1: plan.t1,
-      t2: plan.t2 || 0,
-      marginPct: 5,
-      leverage: 5,
-      source: 'auto-scan'
-    });
-    if (r.ok && !r.dryRun) {
-      appendGuardianLog({ level: 'warn', instId: first.instId, action: 'AUTO_OPEN', side, reason: `定时扫描第 ${autoScanState.count} 轮：第一名（评分 ${first.score > 0 ? '+' : ''}${first.score}，置信度 ${first.confidence}%）自动开单 ${r.sz} 张`, detail: `入场 ${r.entry}｜止损 ${r.slTrigger}｜止盈 ${r.tpTrigger}｜保证金 ${r.margin} USDT × ${r.leverage} 倍｜订单 ${r.ordId}` });
-    } else {
-      appendGuardianLog({ level: 'info', instId: first.instId, action: r.skipped ? 'AUTOSCAN_SKIP' : 'AUTOSCAN_FAIL', side, reason: `定时扫描第 ${autoScanState.count} 轮：第一名 ${first.instId} ${r.skipped ? '按保护规则跳过' : '开单失败'}`, detail: String(r.error || '') });
-    }
-    autoScanState.lastResult = r;
+    appendGuardianLog({ level: 'info', instId: '', action: 'AUTOSCAN_NO_SIGNAL', side: '', reason: `定时扫描第 ${autoScanState.count} 轮：前 6 个候选全部未通过质量过滤，本轮不开单`, detail: rejected.join('；').slice(0, 400) });
+    autoScanState.lastResult = { note: '无合格信号' };
   } catch (err) {
     autoScanState.lastResult = { error: err?.message };
     appendGuardianLog({ level: 'error', instId: '', action: 'AUTOSCAN_ERROR', side: '', reason: '定时扫描异常', detail: err?.message || '' });
