@@ -2466,14 +2466,14 @@ async function setAsset(instId, opts = {}) {
   subscribeWS();
   await loadSnapshot({ fit: true });
   updateTabActiveRow();
-  // 切换标的即析：60 秒节流，自动触发一次快速分析（不深度思考），用户无需手点
+  // 切换标的即析：60 秒节流，自动触发一次研判（深度思考跟随开关设置）
   if (!opts.keepAi && isAiReady() && !state.ai.streaming) {
     const now = Date.now();
     if (now - (state.ai.autoAnalyzeAt || 0) > 60 * 1000) {
       state.ai.autoAnalyzeAt = now;
       setTimeout(() => {
         if (state.instId === id && !state.ai.streaming && !state.chat.streaming) {
-          startAnalysis(DEFAULT_QUESTION, { source: 'auto', forceQuick: true });
+          startAnalysis(DEFAULT_QUESTION, { source: 'auto' });
         }
       }, 700);
     }
@@ -3010,10 +3010,13 @@ function renderAiVerdict() {
     const diff = rv && rv.dir !== '观望' && aiV.dir !== '观望' && rv.dir !== aiV.dir;
     const riskCls = aiV.risk === '高' ? 'risk-high' : aiV.risk === '中' ? 'risk-mid' : aiV.risk === '低' ? 'risk-low' : '';
     const riskTxt = aiV.risk ? ` · <span class="vcard__risk ${riskCls}">风险${aiV.risk}</span>` : '';
+    const ps = state.ai.predStats;
+    const learnTxt = ps && ps.total ? ` · <span class="vcard__learn" title="AI 从历史研判结算中学习：${ps.win} 对 ${ps.lose} 错，每次复盘的经验规则会强制注入后续分析">学习 ${state.ai.lessonsCount || 0} 课 · 胜率 ${ps.winRate}%</span>` : '';
+    const weakTxt = state.ai.weakModel ? ' · <span class="vcard__risk risk-high" title="主力模型限流，本次由备用小模型回答，质量较低">备用小模型</span>' : '';
     aiHtml = `<div class="vcard vcard--${aiV.tone}">
         <span class="vcard__label">AI 分析 <small>${escapeHtml(state.ai.model || state.settings.ai.model || '')}</small></span>
         <b class="vcard__dir">${aiV.dir}</b>
-        <span class="vcard__sub">${aiV.conf != null ? `置信度 ${aiV.conf}%` : '已给出方向'}${riskTxt}${diff ? ' · 与规则相反' : ''}</span>
+        <span class="vcard__sub">${aiV.conf != null ? `置信度 ${aiV.conf}%` : '已给出方向'}${riskTxt}${learnTxt}${weakTxt}${diff ? ' · 与规则相反' : ''}</span>
       </div>`;
   } else if (state.ai.streaming) {
     aiHtml = `<div class="vcard vcard--wait"><span class="vcard__label">AI 分析</span><b class="vcard__dir vcard__dir--wait">…</b><span class="vcard__sub">${escapeHtml(state.ai.statusText || '正在分析，方向生成后立刻显示')}</span></div>`;
@@ -3275,8 +3278,9 @@ async function startAnalysis(question = DEFAULT_QUESTION, opts = {}) {
         } else if (evt.type === 'model') {
           if (evt.model) {
             state.ai.model = evt.model;
+            state.ai.weakModel = /^glm-4-flash-250414$/i.test(evt.model);
             const mEl = $('#aiMetaModel');
-            if (mEl) mEl.textContent = `模型 ${state.ai.model}`;
+            if (mEl) mEl.textContent = `模型 ${state.ai.model}${state.ai.weakModel ? '（备用小模型）' : ''}`;
             updateAiFootNote(evt.reason || `已切换模型 ${evt.model}`);
             updateAiStreamingUi();
             renderAiVerdict();
@@ -3329,6 +3333,9 @@ async function startAnalysis(question = DEFAULT_QUESTION, opts = {}) {
             scheduleAiContentRender();
             updateAiLiveBadge();
           }
+        } else if (evt.type === 'done') {
+          if (evt.predStats) state.ai.predStats = evt.predStats;
+          if (evt.lessonsCount != null) state.ai.lessonsCount = evt.lessonsCount;
         } else if (evt.type === 'error') {
           throw new Error(evt.message || 'AI 分析失败');
         }

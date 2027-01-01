@@ -62,6 +62,16 @@ import {
 } from './src/ai.js';
 import { attachMarketRelay, ALLOWED_BARS } from './src/ws-relay.js';
 import { createGuardian, appendAutoTrade, appendGuardianLog, readAutoTrades } from './src/guardian.js';
+import {
+  recordPrediction,
+  settlePredictionsTick,
+  buildPredictionContext,
+  buildLessonsContext,
+  readUnsettledCases,
+  readPredictionStats,
+  readLessons,
+  saveLessons
+} from './src/predictions.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1113,11 +1123,20 @@ app.post('/api/ai/analyze', async (req, res) => {
       ts: Date.now()
     });
     const messages = buildMessages(snapshot, question, history, account);
+    // 注入外挂学习：历史战绩 + 从错误中总结的经验规则
+    const predCtx = buildPredictionContext();
+    const lessonCtx = buildLessonsContext();
+    if (predCtx) messages[0].content += `\n\n${predCtx}`;
+    if (lessonCtx) messages[0].content += `\n\n${lessonCtx}`;
+    let aiText = '';
     await streamAI({
       cfg: reqCfg,
       messages,
       signal: controller.signal,
-      onDelta: (delta) => send({ type: 'delta', content: delta }),
+      onDelta: (delta) => {
+        aiText += delta || '';
+        send({ type: 'delta', content: delta });
+      },
       onReasoning: (reasoning) => send({ type: 'reasoning', content: reasoning }),
       onStatus: (st) => {
         if (st.type === 'fallback') send({ type: 'model', model: st.model, from: st.from, reason: st.reason });
@@ -1125,7 +1144,27 @@ app.post('/api/ai/analyze', async (req, res) => {
       }
     });
     if (!controller.signal.aborted) {
-      send({ type: 'done', ts: Date.now() });
+      // 记录本次研判到学习档案：结算后供 AI 复盘与置信度校准
+      try {
+        const head = aiText.slice(0, 700);
+        const dm = head.match(/【方向】\s*[:：]?\s*(做多|做空|观望)/);
+        if (dm) {
+          const cm = head.match(/【置信度】\s*[:：]?\s*(\d{1,3})/);
+          const rk = head.match(/【风险】\s*[:：]?\s*(低|中|高)/);
+          recordPrediction({
+            instId,
+            bar,
+            dir: dm[1],
+            conf: cm ? Math.max(0, Math.min(100, Number(cm[1]))) : null,
+            risk: rk ? rk[1] : null,
+            price: num(snapshot?.ticker?.last),
+            atr: num(snapshot?.analytics?.latest?.atr),
+            model: reqCfg.ai.model,
+            source: question === DEFAULT_QUESTION ? 'auto' : 'user'
+          });
+        }
+      } catch { /* 学习档案写入失败不影响分析 */ }
+      send({ type: 'done', ts: Date.now(), predStats: readPredictionStats(), lessonsCount: readLessons().length });
     }
   } catch (err) {
     if (!controller.signal.aborted) {
@@ -1589,9 +1628,9 @@ app.post('/api/trade/close', asyncRoute(async (req, res) => {
 
 app.post('/api/trade/auto', asyncRoute(async (req, res) => {
   const cfg = loadConfig();
-  // 用户要求暂停自动操作时（config autoTrade.enabled=false），拒绝一切自动开单（dryRun 干跑不涉及真金，放行）
-  if (cfg.autoTrade?.enabled === false && !req.body?.dryRun) {
-    res.status(403).json({ ok: false, error: '自动开单已暂停（config autoTrade.enabled=false），如需恢复改为 true 并重启服务', code: 'AUTO_TRADE_PAUSED' });
+  // 用户明确要求（2026-12-31）：自动下单永久停用，无论任何配置都不再真实下单；dryRun 干跑保留用于验证计算
+  if (!req.body?.dryRun) {
+    res.status(403).json({ ok: false, error: '自动下单功能已永久停用（2026-12-31 应用户要求移除）。需要交易请在 OKX App 手动操作。', code: 'AUTO_TRADE_DISABLED' });
     return;
   }
   if (!isOkxConfigured(cfg)) {
@@ -1626,6 +1665,87 @@ app.post('/api/trade/auto', asyncRoute(async (req, res) => {
     res.status(err?.status && err.status >= 400 && err.status < 500 ? err.status : 502).json({ ok: false, error: message, code: err?.code || 'TRADE_ERROR' });
   }
 }));
+
+// ---------------- 学习飞轮：结算研判 → AI 复盘错误 → 提炼经验规则 → 注入后续分析 ----------------
+const LEARN_REVIEW_INTERVAL = 2 * 60 * 60 * 1000; // 每 2 小时检查一次是否需要复盘
+const learnState = { reviewCount: 0, lastReviewAt: 0, busy: false, lastNote: '尚未复盘' };
+
+function parseLessonsJson(text) {
+  const s = String(text || '').indexOf('[');
+  const e = String(text || '').lastIndexOf(']');
+  if (s < 0 || e <= s) return [];
+  try {
+    const arr = JSON.parse(String(text).slice(s, e + 1));
+    if (!Array.isArray(arr)) return [];
+    return arr.filter((x) => x && typeof x.rule === 'string' && x.rule.trim()).slice(0, 6).map((x) => ({
+      rule: x.rule,
+      impact: typeof x.impact === 'string' ? x.impact : '',
+      basedOn: Number(x.basedOn) || 1,
+      stats: x.stats && typeof x.stats === 'object' ? x.stats : null
+    }));
+  } catch {
+    return [];
+  }
+}
+
+async function learnReviewTick() {
+  if (learnState.busy) return;
+  const cfg = loadConfig();
+  if (!isAiConfigured(cfg)) return;
+  const cases = readUnsettledCases();
+  const lessons = readLessons();
+  // 至少 2 条新结算才值得复盘；没有新结算且已有教训则跳过
+  if (cases.length < 2) {
+    learnState.lastNote = cases.length ? `已有 ${cases.length} 条新结算，攒够 2 条再复盘` : '暂无新结算案例';
+    return;
+  }
+  learnState.busy = true;
+  try {
+    const stats = readPredictionStats();
+    const caseLines = cases.map((h) => {
+      const d = new Date(h.ts);
+      const when = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      const move = h.movePct != null ? `${h.movePct > 0 ? '+' : ''}${h.movePct.toFixed(1)}%` : '—';
+      return `- ${when} ${h.instId} 判【${h.dir}】置信度 ${h.conf ?? '—'}% 当时价 ${h.price} → 结果：${h.result === 'win' ? '判对' : '判错'}（随后实际变动 ${move}）`;
+    }).join('\n');
+    const oldLines = lessons.map((l) => `- ${l.rule}（执行：${l.impact || '—'}；依据 ${l.basedOn} 次）`).join('\n') || '（暂无）';
+    const system = `你是「情天」行情终端的学习引擎。终端会对每次实时研判做真实结算（价格是否朝研判方向走出显著变动）。你的任务：复盘下面的结算案例，从错误和成功中提炼出可执行的"经验规则"，让下一次分析更准。规则必须是具体可执行的信号级约束（例如"24h 涨幅超过 12% 的币不再追多，此类信号置信度上限 45%"），而不是空话（禁止"多学习多观察"这类废话）。`;
+    const user = `【历史战绩】共 ${stats?.total ?? cases.length} 次研判，胜率 ${stats?.winRate ?? '—'}%。
+【待复盘的结算案例】
+${caseLines}
+
+【现有经验规则】
+${oldLines}
+
+请输出一个 JSON 数组（3~6 条），每条格式：
+{"rule": "具体可执行的规则", "impact": "下次分析时怎么执行（含置信度调整量）", "basedOn": 依据案例数, "stats": {"win": 对的数量, "lose": 错的数量}}
+要求：合并同类错误；保留仍然有效的旧规则；新增从本次错误提炼的新规则；按重要性排序。只输出 JSON 数组，不要其他文字。`;
+    let text = '';
+    await streamAI({
+      cfg,
+      messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+      signal: AbortSignal.timeout(120000),
+      onDelta: (d) => { text += d || ''; },
+      onReasoning: () => {},
+      onStatus: () => {}
+    });
+    const parsed = parseLessonsJson(text);
+    const latestTs = cases.reduce((m, h) => Math.max(m, h.settledAt || h.ts), 0);
+    if (parsed.length) {
+      const added = saveLessons(parsed, latestTs);
+      learnState.reviewCount++;
+      learnState.lastReviewAt = Date.now();
+      learnState.lastNote = `第 ${learnState.reviewCount} 次复盘完成：经验规则 ${readLessons().length} 条（新增/更新 ${parsed.length} 条）`;
+      appendGuardianLog({ level: 'info', instId: '', action: 'LEARN_REVIEW', side: '', reason: learnState.lastNote, detail: text.slice(0, 200) });
+    } else {
+      learnState.lastNote = '复盘输出未能解析出有效规则，下轮重试';
+    }
+  } catch (err) {
+    learnState.lastNote = `复盘失败：${err?.message || '未知错误'}`;
+  } finally {
+    learnState.busy = false;
+  }
+}
 
 // ---------------- 静态资源 ----------------
 
@@ -1698,20 +1818,9 @@ async function autoScanTick() {
   if (autoScanState.busy) return;
   const cfg = loadConfig();
   if (!isOkxConfigured(cfg)) return;
-  if (cfg.autoTrade?.enabled === false) {
-    autoScanState.lastResult = { note: '自动开单总开关已关闭（config autoTrade.enabled=false）' };
-    return;
-  }
+  // 用户明确要求（2026-12-31）：自动下单永久停用——定时扫描只产出信号记录，不再调用 executeAutoOrder 真实下单
   autoScanState.busy = true;
   try {
-    // 全局冷却：任何自动开单后 30 分钟内不再开新单，降低频率磨损
-    const tradesNow = readAutoTrades();
-    const lastAnyTs = tradesNow.map((t) => t.ts).sort((a, b) => b - a)[0] || 0;
-    if (lastAnyTs && Date.now() - lastAnyTs < 30 * 60 * 1000) {
-      autoScanState.lastResult = { note: `距上一笔自动开单不足 30 分钟（冷却中）` };
-      appendGuardianLog({ level: 'info', instId: '', action: 'AUTOSCAN_COOLDOWN', side: '', reason: '冷却中：距上一笔自动开单不足 30 分钟，本轮不开新单', detail: '' });
-      return;
-    }
     // 量化初筛（与手动扫描共用 45 秒缓存与匀速限流），候选按 |规则评分| 从高到低
     const scan = await scanSwapMarket({ bar: '1H', top: SCAN_POOL_DEFAULT, candidateLimit: SCAN_CANDIDATES });
     autoScanState.count++;
@@ -1720,65 +1829,23 @@ async function autoScanTick() {
     const pool = whitelist.length
       ? scan.candidates.filter((c) => whitelist.includes(c.instId))
       : scan.candidates;
-    if (!pool.length) {
+    const first = pool[0];
+    if (!first) {
       appendGuardianLog({ level: 'info', instId: '', action: 'AUTOSCAN_EMPTY', side: '', reason: whitelist.length ? `定时扫描第 ${autoScanState.count} 轮：白名单 ${whitelist.join('/')} 内没有候选` : `定时扫描第 ${autoScanState.count} 轮没有产出候选`, detail: '' });
       return;
     }
-    // 五重质量过滤：依次检查前 6 个候选，取第一个全部通过的；被淘汰的写明原因
-    const rejected = [];
-    for (const c of pool.slice(0, 6)) {
-      const side = c.score >= 0 ? 'long' : 'short';
-      const dirTxt = side === 'long' ? '做多' : '做空';
-      const conf = c.confidence || 0;
-      // ① 门槛：评分强度 ≥35、置信度 ≥60（原 55 太松）
-      if (Math.abs(c.score) < 35) { rejected.push(`${c.instId} |评分|${Math.abs(c.score)}<35`); continue; }
-      if (conf < 60) { rejected.push(`${c.instId} 置信度${conf}<60`); continue; }
-      // ② 追高/追低过滤：24h 已经涨/跌超过 12% 的不再顺方向上车（趋势末端风险）
-      const chg = c.chg24h || 0;
-      if (side === 'long' && chg > 12) { rejected.push(`${c.instId} 24h已涨${chg.toFixed(1)}%，追多风险`); continue; }
-      if (side === 'short' && chg < -12) { rejected.push(`${c.instId} 24h已跌${Math.abs(chg).toFixed(1)}%，追空风险`); continue; }
-      // ③ 资金费率拥挤过滤：费率极端说明方向已过度拥挤，反向插针概率高
-      if (c.fundingAvailable) {
-        const fr = Number(c.fundingRate) || 0;
-        if (side === 'long' && fr > 0.0005) { rejected.push(`${c.instId} 费率${(fr * 100).toFixed(3)}% 多头拥挤`); continue; }
-        if (side === 'short' && fr < -0.0005) { rejected.push(`${c.instId} 费率${(fr * 100).toFixed(3)}% 空头拥挤`); continue; }
-      }
-      // ④ 4H 多周期共振：1H 信号必须有 4H 同向趋势背书，过滤逆大势的假信号
-      let score4h = null;
-      try {
-        const s4 = await fetchSnapshot(c.instId, '4H', 120);
-        score4h = s4.analytics?.summary?.score || 0;
-      } catch { score4h = null; }
-      if (score4h !== null && ((side === 'long' && score4h < 20) || (side === 'short' && score4h > -20))) {
-        rejected.push(`${c.instId} 4H评分${score4h} 不同向`);
-        continue;
-      }
-      // ⑤ 参考计划
-      const plan = side === 'long' ? c.planLong : c.planShort;
-      if (!plan) { rejected.push(`${c.instId} 无参考计划`); continue; }
-
-      // 通过全部过滤 → 开单
-      const r = await executeAutoOrder(cfg, {
-        instId: c.instId,
-        side,
-        entry: c.price,
-        stop: plan.stop,
-        t1: plan.t1,
-        t2: plan.t2 || 0,
-        marginPct: 5,
-        leverage: 5,
-        source: 'auto-scan'
-      });
-      if (r.ok && !r.dryRun) {
-        appendGuardianLog({ level: 'warn', instId: c.instId, action: 'AUTO_OPEN', side, reason: `定时扫描第 ${autoScanState.count} 轮：${dirTxt}（1H 评分 ${c.score > 0 ? '+' : ''}${c.score}/置信度 ${conf}，4H 评分 ${score4h}）自动开单 ${r.sz} 张`, detail: `入场 ${r.entry}｜止损 ${r.slTrigger}（${plan.stopAtr.toFixed(2)}×ATR）｜止盈 ${r.tpTrigger}｜保证金 ${r.margin} USDT × ${r.leverage} 倍｜订单 ${r.ordId}` });
-      } else {
-        appendGuardianLog({ level: 'info', instId: c.instId, action: r.skipped ? 'AUTOSCAN_SKIP' : 'AUTOSCAN_FAIL', side, reason: `定时扫描第 ${autoScanState.count} 轮：${c.instId} 通过过滤但 ${r.skipped ? '按保护规则跳过' : '开单失败'}`, detail: String(r.error || '') });
-      }
-      autoScanState.lastResult = r;
-      return;
-    }
-    appendGuardianLog({ level: 'info', instId: '', action: 'AUTOSCAN_NO_SIGNAL', side: '', reason: `定时扫描第 ${autoScanState.count} 轮：前 6 个候选全部未通过质量过滤，本轮不开单`, detail: rejected.join('；').slice(0, 400) });
-    autoScanState.lastResult = { note: '无合格信号' };
+    // 只记录信号供参考，不下单（自动下单已于 2026-12-31 永久停用）
+    const side = first.score >= 0 ? 'long' : 'short';
+    const plan = side === 'long' ? first.planLong : first.planShort;
+    appendGuardianLog({
+      level: 'info',
+      instId: first.instId,
+      action: 'AUTOSCAN_SIGNAL',
+      side,
+      reason: `定时扫描第 ${autoScanState.count} 轮：第一名 ${first.instId} ${side === 'long' ? '做多' : '做空'}（1H 评分 ${first.score > 0 ? '+' : ''}${first.score}/置信度 ${first.confidence}%${whitelist.length ? '，白名单模式' : ''}）——仅记录信号，不自动下单`,
+      detail: plan ? `参考计划：入场 ${first.price}｜止损 ${plan.stop}｜第一目标 ${plan.t1}｜第二目标 ${plan.t2}（自动下单已停用，想跟就自己去 OKX 手动开）` : ''
+    });
+    autoScanState.lastResult = { note: `已记录信号（不下单）：${first.instId}` };
   } catch (err) {
     autoScanState.lastResult = { error: err?.message };
     appendGuardianLog({ level: 'error', instId: '', action: 'AUTOSCAN_ERROR', side: '', reason: '定时扫描异常', detail: err?.message || '' });
@@ -1825,6 +1892,10 @@ server.listen(PORT, HOST, () => {
     console.log('  ➜ 自动操作:   已暂停（守护 / 定时扫描 / 自动开单全部停止，可在 config autoTrade.enabled 改回 true 恢复）');
   }
   autoScanTimer = setInterval(autoScanTick, AUTO_SCAN_INTERVAL);
+  // 学习飞轮（与自动开单无关，常驻）：结算研判 → 定期 AI 复盘提炼经验 → 注入后续分析
+  setInterval(() => { settlePredictionsTick().catch(() => {}); }, 60 * 1000);
+  setInterval(() => { learnReviewTick().catch(() => {}); }, LEARN_REVIEW_INTERVAL);
+  setTimeout(() => { learnReviewTick().catch(() => {}); }, 5 * 60 * 1000);
   const timer = setInterval(warmUpstream, 90000);
   timer.unref?.();
 });

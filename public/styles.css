@@ -5336,3 +5336,5 @@ body:not(.ai-wide) .pane--ai.has-article .ai-quick { display: none; }
 .vcard__risk.risk-high { color: #ff9d9d; border: 1px solid rgba(255, 122, 122, 0.45); background: rgba(255, 122, 122, 0.1); }
 .vcard__risk.risk-mid { color: #ffd76a; border: 1px solid rgba(255, 215, 106, 0.45); background: rgba(255, 215, 106, 0.1); }
 .vcard__risk.risk-low { color: #7fe6b1; border: 1px solid rgba(127, 230, 177, 0.45); background: rgba(127, 230, 177, 0.1); }
+
+.vcard__learn { color: #7fe6ff; }

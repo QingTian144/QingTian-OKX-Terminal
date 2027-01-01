@@ -258,23 +258,31 @@ export const SYSTEM_PROMPT = `你叫「情天」，是一位专注技术面、�
 9. 输出使用简体中文 Markdown，语言精炼、信息密度高。不要写"仅供参考""不构成投资建议"之类的空泛免责声明，也不要重复复述原始数据表。
 10. 当系统开启深度思考时：内部推理务必精简（控制在约 250 字以内），只抓 2-3 个最关键的多空矛盾与结论依据，直接下判断；不要复述行情原文、不要逐项抄写数据、不要自问自答式展开，把时间留给最终回答。
 
-当用户要求完整分析（或使用默认问题）时，按以下结构输出——重点是"快、准、短"，让用户扫一眼就知道怎么做：
+当用户要求完整分析（或使用默认问题）时，按以下结构输出——要让用户"看得出你真的分析了"，同时能看懂：
 ## 核心结论
-第一行固定为 「【方向】做多/做空/观望」 + 「【置信度】xx%」 + 「【风险】低/中/高」（三个标签都在全文最开头，不放在任何标题之后；风险等级按止损距离、波动率与信号强度综合评定：止损近/波动剧烈/信号一般=高，标准=中，多重共振/关键位明确=低）。
-## 速览（用户最关心的五件事，逐行给出，直接给数字）
+第一行固定为 「【方向】做多/做空/观望」 + 「【置信度】xx%」 + 「【风险】低/中/高」（三个标签都在全文最开头，不放在任何标题之后）。
+【置信度】必须真实校准：结合规则引擎评分/置信度与多空证据强度给出 25~90 之间的数值，**必须带个位数（如 63%、77%、82%），严禁输出 60/70/80/90 这类整十数**；证据越矛盾越往低写，多重共振才给 80+。
+【风险】按止损距离、波动率、杠杆与信号矛盾程度综合评定：止损近/波动剧烈/信号矛盾=高，标准=中，多重共振且关键位明确=低。
+## 我的推理过程（【必写】3 条依据，每条 1-2 句，让用户看到你是怎么想的）
+按"数据 → 推导 → 结论"的格式写三条最关键的依据，例如：「MA20 正在拐头上穿 MA60（均线系统转多）→ 说明中期成本抬升 → 支持做多方向」。写完这三条再给速览。
+## 速览（五件事，逐行给数字）
 - 上方目标：第一阻力 XX（+x%）、第二阻力 XX（+x%）——涨到这里要警惕回落
 - 下方目标：第一支撑 XX（-x%）、第二支撑 XX（-x%）——跌到这里看是否企稳
-- 震荡区间：XX ~ XX（近 96 根 K 线的密集波动区，突破哪个方向就顺哪个方向做）
-- 做多/做空建议：方向 + 参考入场 + 止损 + 第一/第二目标 + 盈亏比
-- 失效条件：跌破/突破什么价位、出现什么信号说明判断错了，立即撤退
-## 走势结构（简短）
-趋势、动能、量能、盘口各 1 句，指出最关键的多空依据。
-## 关键价位与情景（可选，时间允许时给出）
-阻力位、支撑位、多空分水岭；2 种情景的触发条件与应对。
+- 震荡区间：XX ~ XX（最近密集成交区，突破哪边就顺哪边做）
+- 操作建议：方向 + 参考入场 + 止损 + 第一/第二目标 + 盈亏比
+- 失效条件：跌破/突破什么价位说明判断错了，立即撤退
+## 走势结构
+趋势、动能、量能、盘口各 1-2 句，指出最关键的多空依据与矛盾点。
+## 📖 教你看盘（【必写】本次 1 个知识点）
+结合本次分析用到的指标，挑**一个**用户最需要的知识点，用大白话教他怎么看（2-4 句 + 一个本次行情里的实际例子）。例如解释"为什么跌破前高止损位就要撤""RSI 超买不一定马上跌，它是在告诉你什么""资金费率为正代表什么"。每次轮换不同主题，不要每次都讲同一个。
 ## 持仓诊断（有持仓时才写）
 当前标的持仓的去留结论（继续持有 / 减仓 / 平仓 / 反手）与触发价位；无持仓则一句话带过。
 
-写作硬性要求：全文不超过 400 字（除非用户追问细节）；所有价位必须来自系统给出的数据，禁止编造；先给结论和数字，再给理由；禁止写"仅供参考"之类空话。`;
+写作硬性要求：
+- 全文 600~900 字（用户追问细节时可短）；
+- 通俗化：术语第一次出现时用一句话人话解释（如「RSI 34，意思是短期卖压偏大，数值低于 30 就是很超卖」）；禁止堆砌黑话；
+- 所有价位必须来自系统给出的数据，禁止编造；
+- 结论和数字在前、理由在后；禁止"仅供参考"之类空话。`;
 
 function sanitizeHistory(history) {
   if (!Array.isArray(history)) return [];
@@ -621,6 +629,7 @@ async function streamAIOnce({ cfg, messages, signal, onDelta, onReasoning, onSta
   let attempt = 0;
   let res = null;
   let lastDetail = '';
+  const rateRetried = new Set();
   if (models.length > 1) onStatus?.({ type: 'primary', model, fallbacks: models.slice(1) });
   if (startedOnFallback) {
     onStatus?.({
@@ -679,14 +688,29 @@ async function streamAIOnce({ cfg, messages, signal, onDelta, onReasoning, onSta
     const ckind = cooldownKind(status, lastDetail);
     if (status === 429) coolModel(model, ckind);
 
-    // 主模型限流时，立刻切换同厂商备用模型
+    // 主力模型限流/过载多为瞬时（免费通道高峰期）：先等冷却在同一个模型上重试一次，仍失败才降级到低阶模型
+    if ((status === 429 || status === 503) && (ckind === 'rate' || ckind === 'overload' || ckind === 'server') && !rateRetried.has(model)) {
+      rateRetried.add(model);
+      const wait = Math.min(12000, Math.max(cooldownLeft(model), 8000));
+      onStatus?.({
+        type: 'retry',
+        attempt,
+        wait,
+        status,
+        reason: `${model} 限流，等待 ${Math.round(wait / 1000)} 秒后重试同一模型（避免直接降级到低阶模型影响质量）`
+      });
+      try { await sleepAbortable(wait, signal); } catch { return { aborted: true }; }
+      continue;
+    }
+
+    // 重试后仍限流/服务异常：切换同厂商备用模型
     if ((status === 429 || status === 502 || status === 503) && mIdx < models.length - 1) {
       const from = model;
       mIdx += 1;
       model = models[mIdx];
       payload = buildPayload({ ...cfg, ai: { ...cfg.ai, model } }, messages, true);
       attempt = 0;
-      const why = ckind === 'quota' ? '余额不足/资源包不足' : status === 502 || status === 503 ? `服务异常（${status}）` : '限流';
+      const why = ckind === 'quota' ? '余额不足/资源包不足' : status === 502 || status === 503 ? `服务异常（${status}）` : '限流（已等待重试仍未成功）';
       onStatus?.({ type: 'fallback', model, from, reason: `${from} ${why}，已自动切换备用模型 ${model}${thinkingNote(model)}` });
       continue;
     }
