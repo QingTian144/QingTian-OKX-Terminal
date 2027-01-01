@@ -318,7 +318,7 @@ async function fetchSnapshot(instId, bar, limit = 260) {
 // ---------------- 全市场永续扫描（量化初筛 → 候选池 → AI 精选前三） ----------------
 
 const SCAN_POOL_DEFAULT = 150;
-const SCAN_CANDIDATES = 24;
+const SCAN_CANDIDATES = 28;
 const SCAN_CACHE_TTL = 45 * 1000;
 const scanCache = { key: '', at: 0, data: null };
 

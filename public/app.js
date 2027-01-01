@@ -383,6 +383,7 @@ const state = {
     mode: 'analyze',
     scan: null,
     scanTop: [],
+    scanExtra: [],
     scanSig: '',
     startedAt: 0,
     pendingQuestion: null
@@ -2415,6 +2416,7 @@ function resetAiForAsset() {
     mode: 'analyze',
     scan: null,
     scanTop: [],
+    scanExtra: [],
     scanSig: ''
   });
   showAiIdle();
@@ -2902,15 +2904,15 @@ function ruleVerdict(sum) {
   return { dir: '观望', tone: 'wait', note: sum.label };
 }
 
-/* 全市场扫描：从 AI 回答开头解析前三名（【第一】合约 做多 胜率 78%） */
+/* 全市场扫描：从 AI 回答开头解析前五名（【第N】合约 做多 胜率 78%），以及额外推荐清单 */
 function parseScanTop(text) {
-  const lines = String(text || '').split(/\r?\n/).slice(0, 26);
-  const rankMap = { 一: 1, 二: 2, 三: 3, 1: 1, 2: 2, 3: 3 };
+  const lines = String(text || '').split(/\r?\n/).slice(0, 30);
+  const rankMap = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5 };
   const found = new Map();
   for (const raw of lines) {
     const t = raw.replace(/[*`#]/g, '').trim();
     if (!t.startsWith('【')) continue;
-    const hm = t.match(/^【\s*第\s*([一二三123])\s*】\s*(.+)$/);
+    const hm = t.match(/^【\s*第\s*([一二三四五12345])\s*】\s*(.+)$/);
     if (!hm) continue;
     const rank = rankMap[hm[1]];
     if (!rank || found.has(rank)) continue;
@@ -2928,6 +2930,36 @@ function parseScanTop(text) {
     });
   }
   return [...found.values()].sort((a, b) => a.rank - b.rank);
+}
+
+/* 解析「## 额外推荐」清单：- 合约instId | 方向 | 入场 XX | 止损 XX | 第一目标 XX | 理由 */
+function parseScanExtra(text, topIds) {
+  const src = String(text || '');
+  const start = src.search(/^##\s*额外推荐/m);
+  if (start < 0) return [];
+  const after = src.slice(start);
+  const end = after.slice(10).search(/^##\s/m);
+  const section = end >= 0 ? after.slice(0, end + 10) : after;
+  const out = [];
+  const seen = new Set(topIds);
+  for (const raw of section.split('\n')) {
+    const t = raw.replace(/[*`#]/g, '').trim();
+    if (!/^-\s/.test(t)) continue;
+    const im = t.match(/[A-Z0-9][A-Z0-9]*(?:-[A-Z0-9]+)+/);
+    if (!im) continue;
+    const instId = im[0].toUpperCase();
+    const dm = t.match(/做多|做空/);
+    if (!dm || seen.has(instId)) continue;
+    seen.add(instId);
+    const parts = t.replace(/^-\s*/, '').split('|').map((x) => x.trim());
+    const entry = parts.find((p) => /入场/.test(p))?.replace(/入场[:：]?/, '').trim() || '';
+    const stop = parts.find((p) => /止损/.test(p))?.replace(/止损[:：]?/, '').trim() || '';
+    const target = parts.find((p) => /目标/.test(p))?.replace(/第一目标[:：]?/, '').trim() || '';
+    const reason = parts.length >= 5 ? parts[parts.length - 1] : (parts[parts.length - 1] || '');
+    out.push({ instId, dir: dm[0], entry, stop, target, reason });
+    if (out.length >= 12) break;
+  }
+  return out;
 }
 
 function renderScanPodium() {
@@ -2977,10 +3009,23 @@ function renderScanPodium() {
   const metaLine = scan
     ? `扫描 ${scan.totalSwaps} 个 USDT 永续 · 深析 ${scan.analyzedCount} 个 · 成交额覆盖 ${scan.volumeCoveragePct}% · ${barLabel(scan.bar)}`
     : '';
+  // AI 额外推荐（仔细推演后认为值得入场的机会，数量不限）
+  const extra = Array.isArray(state.ai.scanExtra) ? state.ai.scanExtra : [];
+  const extraHtml = extra.length
+    ? `<div class="scan-extra">
+        <div class="scan-extra__head"><span class="scan-extra__title">🧠 AI 深度推演 · 额外推荐（${extra.length} 个）</span><span class="scan-extra__note">除前五名外，AI 仔细分析后认为值得入场的机会</span></div>
+        <div class="scan-extra__list">${extra.map((x) => `<button type="button" class="scan-extra__item scan-extra__item--${x.dir === '做多' ? 'long' : 'short'}" data-scan-inst="${escapeHtml(x.instId)}" title="${escapeHtml(x.instId)} · 点击切换到该合约图表">
+          <b class="scan-extra__sym">${escapeHtml(x.instId.split('-')[0])}<small>${escapeHtml(x.dir)}</small></b>
+          <span class="scan-extra__nums">${[x.entry && `入场 ${escapeHtml(x.entry)}`, x.stop && `止损 ${escapeHtml(x.stop)}`, x.target && `目标 ${escapeHtml(x.target)}`].filter(Boolean).join(' · ') || '—'}</span>
+          <span class="scan-extra__reason">${escapeHtml(String(x.reason || '').slice(0, 60))}</span>
+        </button>`).join('')}</div>
+      </div>`
+    : '';
   el.innerHTML = `<div class="scan-podium">
-    <div class="scan-podium__head"><span class="scan-podium__title">全市场永续扫描 · 估计胜率前三</span><span class="scan-podium__meta">${escapeHtml(metaLine)}</span></div>
+    <div class="scan-podium__head"><span class="scan-podium__title">全市场永续扫描 · 估计胜率前五</span><span class="scan-podium__meta">${escapeHtml(metaLine)}</span></div>
     <div class="scan-podium__grid">${cards}</div>
-    <div class="scan-podium__foot">点击卡片可切换到该合约图表 · 胜率为 AI 综合评分、盈亏比、量能与资金费率后的估计值</div>
+    ${extraHtml}
+    <div class="scan-podium__foot">点击卡片可切换到该合约图表 · 胜率为 AI 综合评分、盈亏比、量能与资金费率后的估计值 · 自动下单已停用，仅作参考</div>
   </div>`;
 }
 
@@ -3100,6 +3145,10 @@ function finalizeAiArticle() {
     if (parsed.length) {
       state.ai.scanTop = parsed;
       state.ai.scanSig = parsed.map((x) => `${x.rank}:${x.instId}:${x.dir}:${x.win}`).join('|');
+      // AI 额外推荐（数量不限）：从正文「## 额外推荐」节解析
+      state.ai.scanExtra = parseScanExtra(state.ai.content, parsed.map((x) => x.instId));
+    } else {
+      state.ai.scanExtra = [];
     }
   } else {
     const finalVerdict = parseAiVerdict(state.ai.content);
@@ -3180,6 +3229,7 @@ async function startAnalysis(question = DEFAULT_QUESTION, opts = {}) {
     mode,
     scan: null,
     scanTop: [],
+    scanExtra: [],
     scanSig: '',
     startedAt: Date.now(),
     stopped: false,

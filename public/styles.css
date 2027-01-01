@@ -5338,3 +5338,39 @@ body:not(.ai-wide) .pane--ai.has-article .ai-quick { display: none; }
 .vcard__risk.risk-low { color: #7fe6b1; border: 1px solid rgba(127, 230, 177, 0.45); background: rgba(127, 230, 177, 0.1); }
 
 .vcard__learn { color: #7fe6ff; }
+
+/* v25 前五名 + AI 额外推荐 */
+.scan-podium__grid { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.scan-rank:nth-child(4) .scan-rank__no { background: linear-gradient(160deg, #7f8ea3, #4d5a6e); color: #eef1f6; }
+.scan-rank:nth-child(5) .scan-rank__no { background: linear-gradient(160deg, #7f8ea3, #4d5a6e); color: #eef1f6; }
+body:not(.ai-wide) .scan-podium__grid { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 900px) { .scan-podium__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+.scan-extra {
+  margin-top: 10px; padding: 10px 12px; border-radius: 10px;
+  border: 1px dashed rgba(124, 140, 255, 0.4);
+  background: rgba(124, 140, 255, 0.05);
+}
+.scan-extra__head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
+.scan-extra__title { font-size: 12px; font-weight: 600; color: #b9c3ff; }
+.scan-extra__note { font-size: 10.5px; color: var(--faint, #6d737d); }
+.scan-extra__list { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 7px; }
+.scan-extra__item {
+  display: flex; flex-direction: column; gap: 4px; text-align: left;
+  padding: 8px 10px; border-radius: 9px; cursor: pointer;
+  border: 1px solid var(--border); background: var(--panel-2, rgba(255, 255, 255, 0.03));
+  color: inherit; font: inherit;
+}
+.scan-extra__item--long { border-left: 3px solid #f6465d; }
+.scan-extra__item--short { border-left: 3px solid #0ecb81; }
+.scan-extra__item:hover { border-color: rgba(124, 140, 255, 0.5); }
+.scan-extra__sym { font-size: 12px; font-weight: 700; color: #eef0f3; display: flex; gap: 6px; align-items: baseline; }
+.scan-extra__sym small { font-size: 10px; font-weight: 600; padding: 0 5px; border-radius: 99px; }
+.scan-extra__item--long .scan-extra__sym small { color: #ff8a8a; border: 1px solid rgba(246, 70, 93, 0.4); }
+.scan-extra__item--short .scan-extra__sym small { color: #5ce0b3; border: 1px solid rgba(14, 203, 129, 0.4); }
+.scan-extra__nums { font-size: 10.5px; color: var(--muted, #9aa0ab); }
+.scan-extra__reason { font-size: 10.5px; color: var(--faint, #6d737d); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 640px) {
+  .scan-extra__list { grid-template-columns: 1fr; }
+  .scan-extra__reason { white-space: normal; }
+}
