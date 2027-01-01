@@ -694,7 +694,17 @@ async function streamAIOnce({ cfg, messages, signal, onDelta, onReasoning, onSta
         }
         throw new AIError(`AI 模型响应超时（${modelSupportsThinking(cfg, model) ? 180 : 90} 秒），请稍后重试或更换更快的模型`, { status: 504, code: 'AI_TIMEOUT' });
       }
-      // 网络抖动（连接被重置 / 临时断网）也自动重试，避免一次失败就整次分析作废
+      // 网络级失败（域名不存在 / 连接被重置 / 断网）：当前供应商不可达，直接切换下一供应商槽
+      if (mIdx < slots.length - 1) {
+        const from = `${model}@${String(slot.baseUrl).replace(/^https?:\/\//, '').split('/')[0]}`;
+        mIdx += 1;
+        slot = slots[mIdx];
+        model = slot.model;
+        payload = buildPayload({ ...cfg, ai: { ...cfg.ai, baseUrl: slot.baseUrl, apiKey: slot.apiKey, model: slot.model } }, messages, true);
+        attempt = 0;
+        onStatus?.({ type: 'fallback', model, from, reason: `${from} 网络不可达，已切换下一供应商 ${model}` });
+        continue;
+      }
       if (attempt < MAX_ATTEMPTS) {
         const wait = Math.min(8000, 1200 * attempt);
         onStatus?.({ type: 'retry', attempt, wait, reason: '连接 AI 服务失败，正在重试' });
