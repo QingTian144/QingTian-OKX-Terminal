@@ -4393,9 +4393,10 @@ async function refreshTunnelAndGuardian() {
       const chip = $('#guardianChip');
       if (chip) {
         chip.hidden = false;
+        const lrn = g.learning;
         chip.textContent = g.autoScan && g.autoScan.enabled === false
-          ? '🛡 守护·暂停'
-          : `🛡 守护·${g.activeCount || 0}仓`;
+          ? (lrn && lrn.stats ? `🛡 守护·暂停·胜率${lrn.stats.winRate}%` : '🛡 守护·暂停')
+          : (lrn && lrn.stats ? `🛡 守护·${g.activeCount || 0}仓·胜率${lrn.stats.winRate}%` : `🛡 守护·${g.activeCount || 0}仓`);
         chip.onclick = (e) => {
           e.preventDefault();
           setPane('account');
@@ -4403,6 +4404,28 @@ async function refreshTunnelAndGuardian() {
           if (pane) pane.querySelector('.guardian-card')?.remove();
           pane?.insertAdjacentHTML('afterbegin', guardianCardHtml());
         };
+      }
+      // 新闻雷达 chip：显示最新一条影响判断
+      const news = g.news;
+      const newsChip = $('#newsChip');
+      if (newsChip) {
+        const store = news?.store || [];
+        if (store.length) {
+          const latest = store[0];
+          newsChip.hidden = false;
+          newsChip.textContent = `📰 ${latest.verdict}·${String(latest.title).slice(0, 14)}…`;
+          newsChip.title = `新闻雷达（${news.lastNote || ''}）\n最新：${latest.title}\n${latest.verdict}：${latest.impact || ''}\n点击查看全部`;
+          newsChip.onclick = (e) => {
+            e.preventDefault();
+            setPane('account');
+            renderNewsCard();
+          };
+        } else {
+          newsChip.hidden = false;
+          newsChip.textContent = `📰 新闻·暂无新条目`;
+          newsChip.title = `新闻雷达：${news?.lastNote || ''}`;
+          newsChip.onclick = (e) => { e.preventDefault(); setPane('account'); };
+        }
       }
       // 服务端暂停自动操作时，同步停掉页面里的 15 分钟定时扫描
       if (g.autoScan && g.autoScan.enabled === false && state.scanAuto.enabled) {
@@ -4414,6 +4437,24 @@ async function refreshTunnelAndGuardian() {
       appendGuardianCard();
     }
   } catch { /* ignore */ }
+}
+
+/* 新闻雷达卡片：插入账户页顶部（新闻标题 + AI 影响判断） */
+function renderNewsCard() {
+  const el = $('#accountPane');
+  if (!el) return;
+  const g = state.guardian.data;
+  const store = (g?.news?.store) || [];
+  if (!store.length) return;
+  const rows = store.map((n) => {
+    const d = new Date(n.analyzedAt || n.ts);
+    const when = `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const vCls = n.verdict === '利多' ? 'bull' : n.verdict === '利空' ? 'bear' : 'flat';
+    return `<div class="news-row"><span class="news-verdict news-verdict--${vCls}">${escapeHtml(n.verdict)}</span><div class="news-main"><b>${escapeHtml(n.title)}</b><small>${escapeHtml(n.source || '')} · ${when} · ${escapeHtml(n.impact || '')}</small></div></div>`;
+  }).join('');
+  const lastNote = g?.news?.lastNote ? `<div class="news-foot">${escapeHtml(g.news.lastNote)} · 每 10 分钟自动抓取 CoinDesk / Cointelegraph / Odaily</div>` : '';
+  el.querySelector('.news-card')?.remove();
+  el.insertAdjacentHTML('afterbegin', `<div class="news-card"><div class="news-card__head">📰 新闻雷达 · AI 影响分析</div><div class="news-list">${rows}</div>${lastNote}</div>`);
 }
 
 

@@ -72,6 +72,7 @@ import {
   readLessons,
   saveLessons
 } from './src/predictions.js';
+import { createNewsEngine, readNewsAnalysis } from './src/news.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -843,7 +844,15 @@ app.get('/api/guardian/status', (req, res) => {
       lastRunAt: autoScanState.lastRunAt,
       busy: autoScanState.busy,
       lastResult: autoScanState.lastResult
-    }
+    },
+    learning: {
+      reviewCount: learnState.reviewCount,
+      lastReviewAt: learnState.lastReviewAt,
+      lastNote: learnState.lastNote,
+      stats: readPredictionStats(),
+      lessonsCount: readLessons().length
+    },
+    news: newsEngine.status()
   });
 });
 
@@ -1670,6 +1679,9 @@ app.post('/api/trade/auto', asyncRoute(async (req, res) => {
 const LEARN_REVIEW_INTERVAL = 2 * 60 * 60 * 1000; // 每 2 小时检查一次是否需要复盘
 const learnState = { reviewCount: 0, lastReviewAt: 0, busy: false, lastNote: '尚未复盘' };
 
+// ---------------- 新闻雷达：RSS 抓取 → AI 分析对币圈的影响 ----------------
+const newsEngine = createNewsEngine({ loadConfig, isAiConfigured, streamAI, appendGuardianLog });
+
 function parseLessonsJson(text) {
   const s = String(text || '').indexOf('[');
   const e = String(text || '').lastIndexOf(']');
@@ -1892,6 +1904,8 @@ server.listen(PORT, HOST, () => {
     console.log('  ➜ 自动操作:   已暂停（守护 / 定时扫描 / 自动开单全部停止，可在 config autoTrade.enabled 改回 true 恢复）');
   }
   autoScanTimer = setInterval(autoScanTick, AUTO_SCAN_INTERVAL);
+  // 新闻雷达（常驻）：RSS 抓取 + AI 影响分析，与自动开单开关无关
+  newsEngine.start();
   // 学习飞轮（与自动开单无关，常驻）：结算研判 → 定期 AI 复盘提炼经验 → 注入后续分析
   setInterval(() => { settlePredictionsTick().catch(() => {}); }, 60 * 1000);
   setInterval(() => { learnReviewTick().catch(() => {}); }, LEARN_REVIEW_INTERVAL);

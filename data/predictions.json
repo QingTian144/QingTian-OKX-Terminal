@@ -96,5 +96,19 @@
     "atr": 0.0008,
     "model": "glm-4.7-flash",
     "source": "user"
+  },
+  {
+    "id": "P-1798780003243-fk5u",
+    "ts": 1798780003243,
+    "status": "open",
+    "instId": "BTC-USDT-SWAP",
+    "bar": "1H",
+    "dir": "做多",
+    "conf": 65,
+    "risk": "中",
+    "price": 49113.2,
+    "atr": 354.4202,
+    "model": "gemini-2.5-flash",
+    "source": "user"
   }
 ]
